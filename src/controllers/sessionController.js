@@ -254,7 +254,9 @@ const terminateSession = async (req, res) => {
   try {
     const validation = await validateSession(sessionId)
     if (validation.message === 'session_not_found') {
-      return res.json(validation)
+      // Sem cliente em memória a credencial ainda pode estar no disco: o próximo start reconectaria sem QR.
+      await deleteSession(sessionId, validation)
+      return res.json({ success: true, message: 'session_not_found_auth_removed' })
     }
     await deleteSession(sessionId, validation)
     /* #swagger.responses[200] = {

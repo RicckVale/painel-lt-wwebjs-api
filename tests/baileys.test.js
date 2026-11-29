@@ -386,6 +386,18 @@ describe('Sessão Baileys conectada', () => {
     expect(fs.existsSync(path.join(process.env.SESSIONS_PATH, 'baileys-sessao-a'))).toBe(false)
     expect(fs.existsSync(legacyDir)).toBe(true)
   })
+
+  it('terminate sem sessão em memória ainda remove só a pasta baileys-<id>', async () => {
+    const authDir = path.join(process.env.SESSIONS_PATH, 'baileys-sessao-orfa')
+    const otherDir = path.join(process.env.SESSIONS_PATH, 'baileys-sessao-vizinha')
+    fs.mkdirSync(authDir, { recursive: true })
+    fs.writeFileSync(path.join(authDir, 'creds.json'), JSON.stringify({ registered: true }))
+    fs.mkdirSync(otherDir, { recursive: true })
+    const res = await request(app).get('/session/terminate/sessao-orfa').set(KEY)
+    expect(res.body).toEqual({ success: true, message: 'session_not_found_auth_removed' })
+    expect(fs.existsSync(authDir)).toBe(false)
+    expect(fs.existsSync(otherDir)).toBe(true)
+  })
 })
 
 describe('Pairing code', () => {
