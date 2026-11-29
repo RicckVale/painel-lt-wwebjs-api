@@ -860,6 +860,42 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
     expect(fetched.body.messages.map((m) => m.id.id)).toContain('G-LATE')
   })
 
+  it('após reconexão, o primeiro RECENT (sem isLatest) emite um único history_ready e não vira message se tiver mais de 900s', async () => {
+    await request(app).get('/session/start/sessao-rec').set(KEY).expect(202)
+    const first = await socketOf('sessao-rec')
+    first.ev.emit('connection.update', { connection: 'open' })
+    const client = sessions.get('sessao-rec')
+    first.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { message: 'Socket sem resposta', output: { statusCode: 408 } } } })
+    const sock = await waitFor(() => (client.sock && client.sock !== first ? client.sock : null))
+    sock.ev.emit('connection.update', { connection: 'open' })
+    const beforeReady = webhooksOf('history_ready').length
+    const recJid = '5511944445555@s.whatsapp.net'
+    const block = (id, ts, syncType) => ({
+      chats: [{ id: recJid }],
+      contacts: [],
+      messages: [{ key: { remoteJid: recJid, fromMe: false, id }, messageTimestamp: ts, message: { conversation: id } }],
+      syncType,
+      isLatest: false
+    })
+
+    sock.ev.emit('messaging-history.set', block('REC-OND', now() - 5 * 86400, 6))
+    await client.historyQueue
+    expect(webhooksOf('history_ready').length).toBe(beforeReady)
+
+    sock.ev.emit('messaging-history.set', block('REC-OFFLINE', now() - 2 * 86400, 3))
+    await client.historyQueue
+    sock.ev.emit('messaging-history.set', block('REC-OFFLINE-2', now() - 86400, 3))
+    await client.historyQueue
+
+    const ready = webhooksOf('history_ready').slice(beforeReady)
+    expect(ready).toHaveLength(1)
+    expect(ready[0].body).toMatchObject({ dataType: 'history_ready', sessionId: 'sessao-rec', data: { syncType: 'RECENT', isLatest: false, chats: 1, messages: 1 } })
+    for (const id of ['REC-OND', 'REC-OFFLINE', 'REC-OFFLINE-2']) {
+      expect(mockWebhookCalls.some((c) => ['message', 'message_create'].includes(c.body.dataType) && c.body.data?.message?.id?.id === id)).toBe(false)
+    }
+    expect(client.store.getMessage('5511944445555@c.us', 'REC-OFFLINE')).toBeTruthy()
+  })
+
   it('setBackgroundSync: false desliga nas próximas conexões sem apagar o store; true volta', async () => {
     const client = sessions.get('sessao-h')
     await request(app).post('/client/setBackgroundSync/sessao-h').set(KEY).send({ flag: false }).expect(200)

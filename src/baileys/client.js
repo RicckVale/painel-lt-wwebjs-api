@@ -476,6 +476,7 @@ class BaileysClient extends EventEmitter {
     this.probeTimer = null
     this.probeFailures = 0
     this.probing = false
+    this.historyReadyAfterReconnect = false
     this.numberIdCache = new Map()
     this.groupCache = new Map()
     this.historyRequests = new Map()
@@ -641,6 +642,9 @@ class BaileysClient extends EventEmitter {
       this.qr = null
       this.reconnectAttempts = 0
       this.disconnectNotified = false
+      // Reconexão: o período offline chega no primeiro bloco INITIAL_BOOTSTRAP/RECENT/FULL, que pode não ter
+      // isLatest; esse bloco já emite history_ready para o CRM puxar o histórico (fetchMessages).
+      if (this.connectedOnce) this.historyReadyAfterReconnect = true
       this.connectedOnce = true
       this._refreshInfo()
       this._setState('CONNECTED')
@@ -941,10 +945,12 @@ class BaileysClient extends EventEmitter {
       this._resolveOnDemand({ peerDataRequestSessionId, chatIds: chatJids, syncType: typeName, progress: progress ?? null, isLatest: isLatest ?? null, received: fresh.length })
     }
     this.emit('history_sync', { syncType: typeName, progress: progress ?? null, isLatest: isLatest ?? null, chats: (chats || []).length, messages: (messages || []).length, fresh: fresh.length })
-    if (isLatest === true && (typeName === 'INITIAL_BOOTSTRAP' || typeName === 'RECENT' || typeName === 'FULL')) {
+    const bulk = typeName === 'INITIAL_BOOTSTRAP' || typeName === 'RECENT' || typeName === 'FULL'
+    if (bulk && (isLatest === true || this.historyReadyAfterReconnect)) {
+      this.historyReadyAfterReconnect = false
       this.emit('history_ready', {
         syncType: typeName,
-        isLatest: true,
+        isLatest: isLatest === true,
         chats: (chats || []).length,
         messages: (messages || []).length
       })
