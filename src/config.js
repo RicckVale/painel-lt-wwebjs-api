@@ -42,6 +42,15 @@ const baileysHistoryOnDemandTimeoutMs = Math.max(0, parseInt(process.env.BAILEYS
 // Mensagens por chat no store: em memória e persistidas em floume-store.json
 const baileysStoreMaxMessagesPerChat = Math.max(50, parseInt(process.env.BAILEYS_STORE_MAX_MESSAGES_PER_CHAT || '500', 10))
 const baileysStorePersistMessagesPerChat = Math.max(20, parseInt(process.env.BAILEYS_STORE_PERSIST_MESSAGES_PER_CHAT || '200', 10))
+// Socket Baileys: keep-alive (ping w:p do próprio Baileys), timeout de conexão e de query
+const baileysKeepAliveIntervalMs = Math.max(5000, parseInt(process.env.BAILEYS_KEEP_ALIVE_INTERVAL_MS || '30000', 10))
+const baileysConnectTimeoutMs = Math.max(5000, parseInt(process.env.BAILEYS_CONNECT_TIMEOUT_MS || '60000', 10))
+const baileysDefaultQueryTimeoutMs = Math.max(5000, parseInt(process.env.BAILEYS_DEFAULT_QUERY_TIMEOUT_MS || '60000', 10))
+// Watchdog da sessão conectada: ping de aplicação a cada N ms; após X falhas seguidas derruba o socket
+// para a reconexão normal rodar (TCP meio-aberto fica OPEN sem emitir close). 0 no intervalo desliga.
+const baileysProbeIntervalMs = Math.max(0, parseInt(process.env.BAILEYS_PROBE_INTERVAL_MS || '90000', 10))
+const baileysProbeTimeoutMs = Math.max(1000, parseInt(process.env.BAILEYS_PROBE_TIMEOUT_MS || '20000', 10))
+const baileysProbeMaxFailures = Math.max(1, parseInt(process.env.BAILEYS_PROBE_MAX_FAILURES || '2', 10))
 // Mantido só para a limpeza de Chrome órfão deixado pela versão antiga (whatsapp-web.js)
 const cleanupOrphanBrowsersOnStartup = (process.env.CLEANUP_ORPHAN_BROWSERS_ON_STARTUP || 'true').toLowerCase() === 'true'
 
@@ -72,5 +81,11 @@ module.exports = {
   baileysHistoryWebhookMaxAgeSeconds,
   baileysHistoryOnDemandTimeoutMs,
   baileysStoreMaxMessagesPerChat,
-  baileysStorePersistMessagesPerChat
+  baileysStorePersistMessagesPerChat,
+  baileysKeepAliveIntervalMs,
+  baileysConnectTimeoutMs,
+  baileysDefaultQueryTimeoutMs,
+  baileysProbeIntervalMs,
+  baileysProbeTimeoutMs,
+  baileysProbeMaxFailures
 }

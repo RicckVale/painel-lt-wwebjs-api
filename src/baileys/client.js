@@ -528,6 +528,12 @@ class BaileysClient extends EventEmitter {
     return this.blogger
   }
 
+  /** Opção numérica em ms vinda do config (sessions.js); sem valor válido, usa o padrão. */
+  _optMs (name, fallback) {
+    const value = Number(this.options[name])
+    return Number.isFinite(value) && value >= 0 ? value : fallback
+  }
+
   _connect () {
     if (this.destroyed) return
     const b = this.baileys
@@ -546,6 +552,9 @@ class BaileysClient extends EventEmitter {
       syncFullHistory: this.socketSyncFullHistory(),
       shouldSyncHistoryMessage: () => true,
       generateHighQualityLinkPreview: false,
+      keepAliveIntervalMs: this._optMs('keepAliveIntervalMs', 30000),
+      connectTimeoutMs: this._optMs('connectTimeoutMs', 60000),
+      defaultQueryTimeoutMs: this._optMs('defaultQueryTimeoutMs', 60000),
       getMessage: async (key) => {
         const stored = this.store.getMessage(this.store.canonicalChatId(key.remoteJid, key.remoteJidAlt), key.id)
         return stored?.message || undefined
