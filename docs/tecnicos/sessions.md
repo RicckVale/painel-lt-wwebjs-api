@@ -93,6 +93,16 @@ O log de queda (`Conexão Baileys fechada; reconectando` ou `Conexão Baileys en
 | `forbidden` (403) / `multideviceMismatch` (411) | `auth_failure` + `disconnected` |
 | demais (queda de rede, timeout, 503) | backoff de 1s a 30s. Se já estava pareada: `change_state OPENING` e, depois de 3 falhas seguidas, um `disconnected` `CONNECTION_LOST` |
 
+### Watchdog da sessão conectada (socket mudo)
+
+Uma conexão TCP meio-aberta deixa o ws em OPEN sem que o Baileys emita `close`, e a sessão para de receber mensagens. No Baileys 7.0.0-rc14, o keep-alive (`startKeepAliveRequest`) só chama `end()` quando nenhum frame chega do servidor. Quando o ping estoura o timeout, ele só registra o erro em log.
+
+- O socket sobe com `keepAliveIntervalMs`, `connectTimeoutMs` e `defaultQueryTimeoutMs` vindos do ambiente (padrões 30 s, 60 s e 60 s). No `open`, liga o keep-alive TCP do socket do ws, quando existe.
+- Com a sessão em `CONNECTED`, a cada `BAILEYS_PROBE_INTERVAL_MS` (90 s; 0 desliga) o watchdog confere `ws.isOpen` e manda o mesmo ping de aplicação do keep-alive (`iq` `w:p`/`ping` via `sock.query`), com timeout de `BAILEYS_PROBE_TIMEOUT_MS` (20 s). Silêncio de mensagem não conta como queda.
+- Depois de `BAILEYS_PROBE_MAX_FAILURES` falhas seguidas (2), chama `sock.end()` com código 408, e a reconexão segue pelo `_onClose`/`_scheduleReconnect` de sempre. Se `end()` não emitir `close` dentro do timeout, o próprio watchdog chama `_onClose` com 408 e larga o socket antigo. Uma falha isolada não reconecta, e um sucesso zera a contagem.
+- O timer não usa `unref`. Ele é limpo no `close`, no `_connect` e no `destroy`.
+- **Período offline:** depois de uma reconexão (`connectedOnce` já era true), o primeiro bloco `INITIAL_BOOTSTRAP`, `RECENT` ou `FULL` emite um único `history_ready`, mesmo com `isLatest: false`. Assim o CRM puxa o buraco pelo `fetchMessages`. `ON_DEMAND` continua sem `history_ready`, e o teto de 900 s do webhook `message` não muda.
+
 ## Rotas sem equivalente no Baileys
 
 Respondem `501` com `{ success: false, error: 'not_supported_by_baileys', message: 'not_supported_by_baileys' }`:
@@ -112,6 +122,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- Socket zumbi: watchdog com ping `w:p` derruba a conexão muda depois de 2 falhas seguidas e reconecta sozinho, o keep-alive e os timeouts vêm do ambiente, e o primeiro bloco de histórico após a reconexão emite `history_ready`. Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md`
 - Subida da conversa: a chave do `fetchMessageHistory` é a mensagem mais antiga, e o ON_DEMAND de grupo casa JID equivalente (inclusive depois do timeout). Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Subida da conversa")
 - Inbox ao conectar: `fetchMessages` espera o histórico sob demanda, e o fim de `INITIAL_BOOTSTRAP`/`RECENT`/`FULL` emite um único `history_ready`. Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Inbox ao conectar")
 - Conexão não completava depois do QR (428 em loop na reconexão pós-515 com `syncFullHistory` + Desktop). O padrão passou a ser histórico sob demanda: `syncFullHistory` false, perfil `macOS('Chrome')` e restart 515 robusto. Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Correção 2")
