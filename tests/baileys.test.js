@@ -444,10 +444,10 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     for (const c of directClients) await c.destroy().catch(() => { })
   })
 
-  it('socket sem parear nasce com syncFullHistory false e perfil web macOS Chrome (env padrão)', async () => {
+  it('socket sem parear pede syncFullHistory e perfil web macOS Chrome (env padrão)', async () => {
     await request(app).get('/session/start/sessao-nova').set(KEY).expect(202)
     const sock = await socketOf('sessao-nova')
-    expect(sock.opts.syncFullHistory).toBe(false)
+    expect(sock.opts.syncFullHistory).toBe(true)
     expect(sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
     for (const syncType of [0, 3, 6]) expect(sock.opts.shouldSyncHistoryMessage({ syncType })).toBe(true)
   })
@@ -459,7 +459,7 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     expect(sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
-  it('opção false (BAILEYS_SYNC_FULL_HISTORY=false) desliga na pareada; sem parear fica false mesmo com true', async () => {
+  it('opção false (BAILEYS_SYNC_FULL_HISTORY=false) desliga no QR e na pareada', async () => {
     const off = await startDirect('direto-pareada-off', { syncFullHistory: false })
     expect(off.sock.opts.syncFullHistory).toBe(false)
     expect(off.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
@@ -467,7 +467,7 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     expect(paired.sock.opts.syncFullHistory).toBe(true)
     expect(paired.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
     const fresh = await startDirect('direto-nova-full', { syncFullHistory: true })
-    expect(fresh.sock.opts.syncFullHistory).toBe(false)
+    expect(fresh.sock.opts.syncFullHistory).toBe(true)
     expect(fresh.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
@@ -482,7 +482,7 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     const second = await nextSocket('sessao-nova', first)
     expect(Date.now() - t0).toBeLessThan(500)
     expect(client.reconnectAttempts).toBe(0)
-    expect(first.opts.syncFullHistory).toBe(false)
+    expect(first.opts.syncFullHistory).toBe(true)
     expect(second.opts.syncFullHistory).toBe(true)
     expect(second.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
@@ -505,7 +505,7 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     const second = await nextSocket('sessao-qr428', first)
     const client = sessions.get('sessao-qr428')
     expect(client.reconnectAttempts).toBe(0)
-    expect(second.opts.syncFullHistory).toBe(false)
+    expect(second.opts.syncFullHistory).toBe(true)
   })
 })
 

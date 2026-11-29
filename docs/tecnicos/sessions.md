@@ -59,9 +59,9 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 ## Sincronização de histórico
 
 - **Perfil sempre Chrome.** Todo socket sobe com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER. O ramo que trocava para `Desktop` foi removido em 29/11.
-- **`syncFullHistory` (desde 29/11):** a sessão sem `creds.me` (aguardando QR) sobe sempre com `false`. A sessão pareada pede `true` por padrão, para o celular mandar o período em que a sessão ficou muda (blocos `RECENT`). `BAILEYS_SYNC_FULL_HISTORY=false` desliga.
+- **`syncFullHistory` (desde 29/11, à noite):** o socket do QR também pede `true` por padrão. O `requireFullSync` só entra no registro (`generateRegistrationNode`); o login depois do 515 não reenvia a flag. Com `false` no QR, o celular manda só a ponta (cerca de 15 mensagens nos chats ativos e 1 nos demais) e marca `accountSyncCounter`. `BAILEYS_SYNC_FULL_HISTORY=false` desliga no QR e na sessão já pareada.
 - `shouldSyncHistoryMessage: () => true`: INITIAL_BOOTSTRAP, RECENT, ON_DEMAND e demais tipos são processados e trazem também o mapa LID → telefone.
-- A regra fica em `client.socketSyncFullHistory()`: sessão pareada (`creds.me`, `registered` ou `connectedOnce`) usa `backgroundSync`, que vem de `BAILEYS_SYNC_FULL_HISTORY` (padrão `true`) ou de `setBackgroundSync`.
+- A regra fica em `client.socketSyncFullHistory()`: devolve `backgroundSync` em todo socket, pareado ou não. O valor vem de `BAILEYS_SYNC_FULL_HISTORY` (padrão `true`) ou de `setBackgroundSync`. O perfil continua Chrome, então `webSubPlatform` segue WEB_BROWSER.
 - **Por que o Desktop saiu:** com `syncFullHistory: true` + `Desktop`, o Baileys se anuncia como app nativo (`webSubPlatform` DARWIN/WIN32).
   - Em 25/11, a primeira conexão caía com 428 antes do QR.
   - Depois, já com a primeira conexão sem histórico completo, o QR era lido e o 515 chegava, mas a **reconexão pós-QR** subia pareada com `syncFullHistory: true` + Desktop. O WhatsApp fechava com 428 "Connection Terminated" em loop e a sessão nunca chegava a `ready`.
@@ -124,6 +124,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 29/11/2026 — o QR também pede `syncFullHistory`, porque o histórico completo só é combinado no registro. Ver `../2026/11/semana-48/29112026_fix_historico_qr_baileys.md`
 - Terminate sem sessão em memória (`session_not_found`) ainda remove só a pasta `baileys-<id>` daquele id e responde `session_not_found_auth_removed`, para o start seguinte gerar QR novo (botão Desconectar do CRM). Ver o log do api `29112026_fix_desconectar_instancia_wwebjs.md` (semana-48)
 - Buraco de mensagens depois da queda: a sessão pareada passa a pedir `syncFullHistory` (sempre com perfil Chrome, sem Desktop), e os blocos de histórico após o `open` saem num único `history_ready` (`isLatest` ou 5 s sem bloco novo). Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md` (seção "Complemento: o celular não mandava o período offline")
 - Socket zumbi: watchdog com ping `w:p` derruba a conexão muda depois de 2 falhas seguidas e reconecta sozinho, o keep-alive e os timeouts vêm do ambiente, e o primeiro bloco de histórico após a reconexão emite `history_ready`. Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md`

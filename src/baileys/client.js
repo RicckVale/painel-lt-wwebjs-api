@@ -556,8 +556,9 @@ class BaileysClient extends EventEmitter {
       auth: { creds: this.authState.creds, keys },
       logger: blogger,
       markOnlineOnConnect: false,
-      // Sem creds.me (aguardando QR) sempre false: com true o WhatsApp fechou com 428 antes do QR.
-      // Pareada: true por padrão, para o celular mandar o período offline (RECENT); BAILEYS_SYNC_FULL_HISTORY=false desliga.
+      // O requireFullSync só entra no registro (QR). O login seguinte não reenvia a flag.
+      // Por isso o socket do QR também pede o histórico. O perfil continua Chrome: Desktop + esta flag anunciava app nativo e o WhatsApp fechava com 428.
+      // BAILEYS_SYNC_FULL_HISTORY=false desliga nas duas.
       // shouldSyncHistoryMessage aceita todos os tipos (INITIAL_BOOTSTRAP, RECENT, ON_DEMAND, PUSH_NAME...),
       // que também trazem o mapa LID → telefone.
       syncFullHistory: this.socketSyncFullHistory(),
@@ -880,9 +881,9 @@ class BaileysClient extends EventEmitter {
     return !!(creds?.registered || creds?.me?.id) || this.connectedOnce
   }
 
-  /** syncFullHistory do próximo socket: false até parear (creds.me); depois, BAILEYS_SYNC_FULL_HISTORY / setBackgroundSync. */
+  /** syncFullHistory do próximo socket, inclusive o do QR: o histórico completo só é pedido no registro. */
   socketSyncFullHistory () {
-    return this.isRegistered() ? this.backgroundSync : false
+    return this.backgroundSync
   }
 
   async getState () {
