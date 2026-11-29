@@ -58,6 +58,7 @@ const NUMBER_ID_MISS_TTL_MS = 60 * 1000
 const HISTORY_REQUEST_COOLDOWN_MS = 10 * 60 * 1000
 const MAX_RECONNECT_DELAY_MS = 30000
 const DISCONNECT_NOTIFY_AFTER_FAILURES = 3
+const S_WHATSAPP_NET = '@s.whatsapp.net'
 
 const withTimeout = (promise, ms, label) => {
   let timer
@@ -472,6 +473,9 @@ class BaileysClient extends EventEmitter {
     this.reconnectAttempts = 0
     this.connectedOnce = false
     this.disconnectNotified = false
+    this.probeTimer = null
+    this.probeFailures = 0
+    this.probing = false
     this.numberIdCache = new Map()
     this.groupCache = new Map()
     this.historyRequests = new Map()
@@ -536,6 +540,7 @@ class BaileysClient extends EventEmitter {
 
   _connect () {
     if (this.destroyed) return
+    this._stopWatchdog()
     const b = this.baileys
     const blogger = this._baileysLogger()
     const keys = typeof b.makeCacheableSignalKeyStore === 'function'
@@ -639,13 +644,90 @@ class BaileysClient extends EventEmitter {
       this.connectedOnce = true
       this._refreshInfo()
       this._setState('CONNECTED')
+      this._enableTcpKeepAlive(this.sock)
+      this._startWatchdog(this.sock)
       this.emit('authenticated')
       this.emit('ready')
       return
     }
     if (connection === 'close') {
+      this._stopWatchdog()
       this._onClose(lastDisconnect)
     }
+  }
+
+  // ===== Watchdog da conexão =====
+  // TCP meio-aberto: o ws segue OPEN e o Baileys não emite close. O keep-alive dele (7.x) só chama end()
+  // quando nada chega do servidor; ping que estoura vira só log. Por isso o watchdog faz o próprio ping.
+
+  _enableTcpKeepAlive (sock) {
+    const ws = sock?.ws?.socket
+    const tcp = typeof ws?.setKeepAlive === 'function' ? ws : ws?._socket
+    if (typeof tcp?.setKeepAlive !== 'function') return
+    try {
+      tcp.setKeepAlive(true, this._optMs('keepAliveIntervalMs', 30000))
+    } catch (err) {
+      logger.warn({ sessionId: this.sessionId, err: err.message }, 'Não foi possível ligar o keep-alive TCP do socket Baileys')
+    }
+  }
+
+  _startWatchdog (sock) {
+    this._stopWatchdog()
+    const interval = this._optMs('probeIntervalMs', 90000)
+    if (!interval || !sock) return
+    this.probeTimer = setInterval(() => {
+      this._probe(sock).catch((err) => logger.error({ sessionId: this.sessionId, err }, 'Falha no watchdog do socket Baileys'))
+    }, interval)
+  }
+
+  _stopWatchdog () {
+    if (this.probeTimer) clearInterval(this.probeTimer)
+    this.probeTimer = null
+    this.probeFailures = 0
+  }
+
+  async _probe (sock) {
+    if (this.destroyed || this.probing || this.sock !== sock || this.state !== 'CONNECTED') return
+    const timeoutMs = this._optMs('probeTimeoutMs', 20000)
+    this.probing = true
+    let failure = null
+    try {
+      if (sock.ws && sock.ws.isOpen === false) throw new Error('websocket not open')
+      if (typeof sock.query === 'function') {
+        const ping = { tag: 'iq', attrs: { to: S_WHATSAPP_NET, type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] }
+        await withTimeout(Promise.resolve(sock.query(ping, timeoutMs)), timeoutMs, 'ping')
+      }
+    } catch (err) {
+      failure = err
+    } finally {
+      this.probing = false
+    }
+    if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED') return
+    if (!failure) {
+      this.probeFailures = 0
+      return
+    }
+    this.probeFailures++
+    const maxFailures = Math.max(1, this._optMs('probeMaxFailures', 2))
+    logger.warn({ sessionId: this.sessionId, failures: this.probeFailures, maxFailures, reason: String(failure.message || '').slice(0, 200) }, 'Ping do watchdog Baileys falhou')
+    if (this.probeFailures >= maxFailures) await this._dropUnresponsiveSocket(sock)
+  }
+
+  // Derruba o socket mudo para o connection.update close cair no _onClose/_scheduleReconnect de sempre.
+  async _dropUnresponsiveSocket (sock) {
+    this._stopWatchdog()
+    const error = Object.assign(new Error('Socket sem resposta ao ping (watchdog)'), { output: { statusCode: DisconnectCode.timedOut } })
+    logger.warn({ sessionId: this.sessionId, code: DisconnectCode.timedOut }, 'Socket Baileys sem resposta: encerrando para reconectar')
+    try {
+      await withTimeout(Promise.resolve(sock.end?.(error)), this._optMs('probeTimeoutMs', 20000), 'end')
+    } catch (err) {
+      logger.warn({ sessionId: this.sessionId, err: err.message }, 'Encerramento do socket Baileys não terminou')
+    }
+    if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED') return
+    // end() não emitiu close (socket já marcado como fechado ou ws.close travado): mesmo caminho de queda.
+    // this.sock = null faz o guard ignorar um close atrasado do socket antigo.
+    this.sock = null
+    this._onClose({ error, date: new Date() })
   }
 
   _refreshInfo () {
@@ -743,6 +825,7 @@ class BaileysClient extends EventEmitter {
 
   async destroy () {
     this.destroyed = true
+    this._stopWatchdog()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null

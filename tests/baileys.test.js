@@ -492,6 +492,81 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
   })
 })
 
+describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
+  const { BaileysClient } = require('../src/baileys/client')
+  const directClients = []
+  const probeOptions = { fetchLatestVersion: false, probeIntervalMs: 20, probeTimeoutMs: 50, probeMaxFailures: 2 }
+  const startOpen = async (dirName, query) => {
+    const client = new BaileysClient({ sessionId: dirName, authDir: path.join(process.env.SESSIONS_PATH, dirName), options: probeOptions })
+    directClients.push(client)
+    await client.initialize()
+    const sock = client.sock
+    sock.query = query
+    sock.ev.emit('connection.update', { connection: 'open' })
+    return { client, sock }
+  }
+
+  afterAll(async () => {
+    for (const c of directClients) await c.destroy().catch(() => { })
+  })
+
+  it('socket nasce com keep-alive e timeouts do ambiente (padrões 30s/60s/60s)', async () => {
+    await request(app).get('/session/start/sessao-ka').set(KEY).expect(202)
+    const sock = await socketOf('sessao-ka')
+    expect(sock.opts).toMatchObject({ keepAliveIntervalMs: 30000, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 60000 })
+  })
+
+  it('uma falha só do ping não reconecta e o socket segue o mesmo', async () => {
+    const query = jest.fn()
+      .mockRejectedValueOnce(new Error('ping timed out'))
+      .mockResolvedValue({ tag: 'iq', attrs: { type: 'result' } })
+    const { client, sock } = await startOpen('direto-probe-uma', query)
+    await waitFor(() => query.mock.calls.length >= 4)
+    expect(query.mock.calls[0][0]).toMatchObject({ tag: 'iq', attrs: { to: '@s.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping', attrs: {} }] })
+    expect(query.mock.calls[0][1]).toBe(50)
+    expect(sock.end).not.toHaveBeenCalled()
+    expect(client.reconnectTimer).toBeNull()
+    expect(client.sock).toBe(sock)
+    expect(client.getStateSync()).toBe('CONNECTED')
+  })
+
+  it('duas falhas seguidas encerram o socket com 408 e agendam a reconexão (end sem close)', async () => {
+    const query = jest.fn(async () => { throw new Error('ping timed out') })
+    const { client, sock } = await startOpen('direto-probe-duas', query)
+    await waitFor(() => client.reconnectTimer)
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(sock.end).toHaveBeenCalledTimes(1)
+    expect(sock.end.mock.calls[0][0].output.statusCode).toBe(408)
+    expect(client.getStateSync()).toBe('OPENING')
+    expect(client.probeTimer).toBeNull()
+    const next = await waitFor(() => (client.sock && client.sock !== sock ? client.sock : null))
+    expect(client.reconnectAttempts).toBe(1)
+    expect(next.opts.syncFullHistory).toBe(false)
+  })
+
+  it('quando end() emite close, a reconexão sai pelo _onClose uma vez só', async () => {
+    const query = jest.fn(async () => { throw new Error('ping timed out') })
+    const { client, sock } = await startOpen('direto-probe-close', query)
+    sock.end = jest.fn(async (error) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error } }))
+    await waitFor(() => client.reconnectTimer)
+    expect(sock.end).toHaveBeenCalledTimes(1)
+    expect(client.reconnectAttempts).toBe(1)
+    await waitFor(() => (client.sock && client.sock !== sock ? client.sock : null))
+    expect(client.reconnectAttempts).toBe(1)
+  })
+
+  it('destroy limpa o timer do watchdog', async () => {
+    const query = jest.fn(async () => ({ tag: 'iq', attrs: { type: 'result' } }))
+    const { client } = await startOpen('direto-probe-destroy', query)
+    expect(client.probeTimer).not.toBeNull()
+    await client.destroy()
+    expect(client.probeTimer).toBeNull()
+    const calls = query.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(query.mock.calls.length).toBe(calls)
+  })
+})
+
 describe('Sincronização de histórico (messaging-history.set e fetchMessageHistory)', () => {
   const now = () => Math.floor(Date.now() / 1000)
   const chatJid = '5511922221111@s.whatsapp.net'
