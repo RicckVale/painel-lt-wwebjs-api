@@ -124,6 +124,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- Terminate sem sessão em memória (`session_not_found`) ainda remove só a pasta `baileys-<id>` daquele id e responde `session_not_found_auth_removed`, para o start seguinte gerar QR novo (botão Desconectar do CRM). Ver o log do api `29112026_fix_desconectar_instancia_wwebjs.md` (semana-48)
 - Buraco de mensagens depois da queda: a sessão pareada passa a pedir `syncFullHistory` (sempre com perfil Chrome, sem Desktop), e os blocos de histórico após o `open` saem num único `history_ready` (`isLatest` ou 5 s sem bloco novo). Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md` (seção "Complemento: o celular não mandava o período offline")
 - Socket zumbi: watchdog com ping `w:p` derruba a conexão muda depois de 2 falhas seguidas e reconecta sozinho, o keep-alive e os timeouts vêm do ambiente, e o primeiro bloco de histórico após a reconexão emite `history_ready`. Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md`
 - Subida da conversa: a chave do `fetchMessageHistory` é a mensagem mais antiga, e o ON_DEMAND de grupo casa JID equivalente (inclusive depois do timeout). Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Subida da conversa")
