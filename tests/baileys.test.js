@@ -9,6 +9,7 @@ process.env.SESSIONS_PATH = './sessions_test_baileys'
 process.env.BASE_WEBHOOK_URL = 'http://webhook.test/webhook/whatsapp'
 process.env.ENABLE_WEBHOOK = 'TRUE'
 process.env.BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS = '250'
+process.env.BAILEYS_HISTORY_READY_DEBOUNCE_MS = '150'
 
 const mockSockets = []
 
@@ -439,23 +440,26 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     for (const syncType of [0, 3, 6]) expect(sock.opts.shouldSyncHistoryMessage({ syncType })).toBe(true)
   })
 
-  it('socket pareado também nasce com syncFullHistory false e Chrome quando a env é false', async () => {
+  it('socket pareado (creds.me) pede syncFullHistory true com perfil Chrome (env padrão)', async () => {
     await request(app).get('/session/start/sessao-pareada').set(KEY).expect(202)
     const sock = await socketOf('sessao-pareada')
-    expect(sock.opts.syncFullHistory).toBe(false)
+    expect(sock.opts.syncFullHistory).toBe(true)
     expect(sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
-  it('com a opção true e pareado, nasce com syncFullHistory true (e só então perfil Desktop)', async () => {
+  it('opção false (BAILEYS_SYNC_FULL_HISTORY=false) desliga na pareada; sem parear fica false mesmo com true', async () => {
+    const off = await startDirect('direto-pareada-off', { syncFullHistory: false })
+    expect(off.sock.opts.syncFullHistory).toBe(false)
+    expect(off.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
     const paired = await startDirect('direto-pareada-full', { syncFullHistory: true })
     expect(paired.sock.opts.syncFullHistory).toBe(true)
-    expect(paired.sock.opts.browser).toEqual(['Mac OS', 'Desktop', '14.4.1'])
+    expect(paired.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
     const fresh = await startDirect('direto-nova-full', { syncFullHistory: true })
     expect(fresh.sock.opts.syncFullHistory).toBe(false)
     expect(fresh.sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
-  it('fechamento 515 depois do QR agenda reconexão imediata e não liga syncFullHistory', async () => {
+  it('fechamento 515 depois do QR agenda reconexão imediata; já com creds.me pede histórico, sempre com Chrome', async () => {
     const first = await socketOf('sessao-nova')
     first.ev.emit('connection.update', { qr: '2@QR-NOVA' })
     first.ev.emit('creds.update', { me: { id: '5511900000000:11@s.whatsapp.net' } })
@@ -466,7 +470,8 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     const second = await nextSocket('sessao-nova', first)
     expect(Date.now() - t0).toBeLessThan(500)
     expect(client.reconnectAttempts).toBe(0)
-    expect(second.opts.syncFullHistory).toBe(false)
+    expect(first.opts.syncFullHistory).toBe(false)
+    expect(second.opts.syncFullHistory).toBe(true)
     expect(second.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
@@ -476,7 +481,7 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     closeWith(current, { message: 'Stream Errored (unknown)', data: { attrs: { code: '515' } } })
     const next = await nextSocket('sessao-nova', current)
     expect(client.reconnectAttempts).toBe(0)
-    expect(next.opts.syncFullHistory).toBe(false)
+    expect(next.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
   it('428 logo após o pareamento (antes do primeiro open) é tratado como o restart pós-QR', async () => {
@@ -541,7 +546,7 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
     expect(client.probeTimer).toBeNull()
     const next = await waitFor(() => (client.sock && client.sock !== sock ? client.sock : null))
     expect(client.reconnectAttempts).toBe(1)
-    expect(next.opts.syncFullHistory).toBe(false)
+    expect(next.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
   it('quando end() emite close, a reconexão sai pelo _onClose uma vez só', async () => {
@@ -573,10 +578,10 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
   const chatId = '5511922221111@c.us'
   let base
 
-  it('sessão pareada: histórico sob demanda (syncFullHistory false, shouldSyncHistoryMessage true, perfil web Chrome)', async () => {
+  it('sessão pareada: pede histórico (syncFullHistory true, shouldSyncHistoryMessage true, perfil web Chrome)', async () => {
     await request(app).get('/session/start/sessao-h').set(KEY).expect(202)
     const sock = await socketOf('sessao-h')
-    expect(sock.opts.syncFullHistory).toBe(false)
+    expect(sock.opts.syncFullHistory).toBe(true)
     for (const syncType of [0, 1, 2, 3, 4, 5, 6]) {
       expect(sock.opts.shouldSyncHistoryMessage({ syncType })).toBe(true)
     }
@@ -860,40 +865,69 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
     expect(fetched.body.messages.map((m) => m.id.id)).toContain('G-LATE')
   })
 
-  it('após reconexão, o primeiro RECENT (sem isLatest) emite um único history_ready e não vira message se tiver mais de 900s', async () => {
+  const historyBlock = (jid, id, ts, syncType, isLatest = false) => ({
+    chats: [{ id: jid }],
+    contacts: [],
+    messages: [{ key: { remoteJid: jid, fromMe: false, id }, messageTimestamp: ts, message: { conversation: id } }],
+    syncType,
+    isLatest
+  })
+  const liveWebhookFor = (id) => mockWebhookCalls.some((c) => ['message', 'message_create'].includes(c.body.dataType) && c.body.data?.message?.id?.id === id)
+  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('após reconexão, dois RECENT sem isLatest geram um único history_ready depois do intervalo, sem webhook message para mensagem com mais de 900s', async () => {
     await request(app).get('/session/start/sessao-rec').set(KEY).expect(202)
     const first = await socketOf('sessao-rec')
     first.ev.emit('connection.update', { connection: 'open' })
     const client = sessions.get('sessao-rec')
+    expect(client.historyBatch).toBeNull()
     first.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { message: 'Socket sem resposta', output: { statusCode: 408 } } } })
     const sock = await waitFor(() => (client.sock && client.sock !== first ? client.sock : null))
     sock.ev.emit('connection.update', { connection: 'open' })
     const beforeReady = webhooksOf('history_ready').length
     const recJid = '5511944445555@s.whatsapp.net'
-    const block = (id, ts, syncType) => ({
-      chats: [{ id: recJid }],
-      contacts: [],
-      messages: [{ key: { remoteJid: recJid, fromMe: false, id }, messageTimestamp: ts, message: { conversation: id } }],
-      syncType,
-      isLatest: false
-    })
 
-    sock.ev.emit('messaging-history.set', block('REC-OND', now() - 5 * 86400, 6))
+    sock.ev.emit('messaging-history.set', historyBlock(recJid, 'REC-OND', now() - 5 * 86400, 6))
+    sock.ev.emit('messaging-history.set', historyBlock(recJid, 'REC-OFFLINE', now() - 2 * 86400, 3))
+    await client.historyQueue
+    sock.ev.emit('messaging-history.set', historyBlock(recJid, 'REC-OFFLINE-2', now() - 86400, 3))
     await client.historyQueue
     expect(webhooksOf('history_ready').length).toBe(beforeReady)
 
-    sock.ev.emit('messaging-history.set', block('REC-OFFLINE', now() - 2 * 86400, 3))
-    await client.historyQueue
-    sock.ev.emit('messaging-history.set', block('REC-OFFLINE-2', now() - 86400, 3))
-    await client.historyQueue
-
+    await waitFor(() => webhooksOf('history_ready').length > beforeReady)
+    await sleepMs(300)
     const ready = webhooksOf('history_ready').slice(beforeReady)
     expect(ready).toHaveLength(1)
-    expect(ready[0].body).toMatchObject({ dataType: 'history_ready', sessionId: 'sessao-rec', data: { syncType: 'RECENT', isLatest: false, chats: 1, messages: 1 } })
-    for (const id of ['REC-OND', 'REC-OFFLINE', 'REC-OFFLINE-2']) {
-      expect(mockWebhookCalls.some((c) => ['message', 'message_create'].includes(c.body.dataType) && c.body.data?.message?.id?.id === id)).toBe(false)
-    }
-    expect(client.store.getMessage('5511944445555@c.us', 'REC-OFFLINE')).toBeTruthy()
+    expect(ready[0].body).toMatchObject({ dataType: 'history_ready', sessionId: 'sessao-rec', data: { syncType: 'RECENT', isLatest: false, chats: 2, messages: 2 } })
+    for (const id of ['REC-OND', 'REC-OFFLINE', 'REC-OFFLINE-2']) expect(liveWebhookFor(id)).toBe(false)
+    expect(client.store.getMessage('5511944445555@c.us', 'REC-OFFLINE-2')).toBeTruthy()
+
+    // lote já avisado: bloco solto sem isLatest não gera outro history_ready
+    sock.ev.emit('messaging-history.set', historyBlock(recJid, 'REC-LATER', now() - 3600, 3))
+    await client.historyQueue
+    await sleepMs(300)
+    expect(webhooksOf('history_ready').length).toBe(beforeReady + 1)
+  })
+
+  it('sessão já pareada ao subir o processo: blocos juntam até isLatest e saem num único history_ready na hora', async () => {
+    await request(app).get('/session/start/sessao-pareada-rec').set(KEY).expect(202)
+    const sock = await socketOf('sessao-pareada-rec')
+    const client = sessions.get('sessao-pareada-rec')
+    expect(client.connectedOnce).toBe(false)
+    sock.ev.emit('connection.update', { connection: 'open' })
+    const beforeReady = webhooksOf('history_ready').length
+    const jid = '5511955556666@s.whatsapp.net'
+
+    sock.ev.emit('messaging-history.set', historyBlock(jid, 'PAR-1', now() - 3 * 86400, 0))
+    sock.ev.emit('messaging-history.set', historyBlock(jid, 'PAR-2', now() - 2 * 86400, 3))
+    sock.ev.emit('messaging-history.set', historyBlock(jid, 'PAR-3', now() - 86400, 3, true))
+    await client.historyQueue
+    const ready = webhooksOf('history_ready').slice(beforeReady)
+    expect(ready).toHaveLength(1)
+    expect(ready[0].body.data).toEqual({ syncType: 'RECENT', isLatest: true, chats: 3, messages: 3 })
+    await sleepMs(300)
+    expect(webhooksOf('history_ready').length).toBe(beforeReady + 1)
+    for (const id of ['PAR-1', 'PAR-2', 'PAR-3']) expect(liveWebhookFor(id)).toBe(false)
   })
 
   it('setBackgroundSync: false desliga nas próximas conexões sem apagar o store; true volta', async () => {
@@ -903,8 +937,6 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
     expect(client.store.listMessages(chatId)).toHaveLength(3)
     await request(app).post('/client/setBackgroundSync/sessao-h').set(KEY).send({ flag: true }).expect(200)
     expect(client.getHistorySyncState().backgroundSync).toBe(true)
-    // liga nas próximas conexões da sessão pareada; perfil segue Chrome (Desktop só com a env explícita)
     expect(client.socketSyncFullHistory()).toBe(true)
-    expect(client.options.syncFullHistory).not.toBe(true)
   })
 })

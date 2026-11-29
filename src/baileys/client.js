@@ -476,7 +476,11 @@ class BaileysClient extends EventEmitter {
     this.probeTimer = null
     this.probeFailures = 0
     this.probing = false
-    this.historyReadyAfterReconnect = false
+    // Lote de histórico de uma sessão que já estava pareada: junta INITIAL_BOOTSTRAP/RECENT/FULL até isLatest
+    // ou até historyReadyDebounceMs sem bloco novo, e só então emite um history_ready.
+    this.pairedAtStart = false
+    this.historyBatch = null
+    this.historyReadyTimer = null
     this.numberIdCache = new Map()
     this.groupCache = new Map()
     this.historyRequests = new Map()
@@ -487,9 +491,9 @@ class BaileysClient extends EventEmitter {
     this.historyStatus = {}
     this.onDemandWaiters = []
     this.recentOnDemand = []
-    // Histórico completo só com BAILEYS_SYNC_FULL_HISTORY=true explícito (options.syncFullHistory === true).
-    // setBackgroundSync pode ligar/desligar nas próximas conexões; o padrão é histórico sob demanda.
-    this.backgroundSync = options.syncFullHistory === true
+    // Sessão pareada pede o histórico ao celular (padrão); BAILEYS_SYNC_FULL_HISTORY=false desliga.
+    // setBackgroundSync pode ligar/desligar nas próximas conexões.
+    this.backgroundSync = options.syncFullHistory !== false
     this.justPaired = false
     this.pendingOwnSends = new Set()
     this.baileysVersion = null
@@ -511,6 +515,7 @@ class BaileysClient extends EventEmitter {
     const { state, saveCreds } = await this.baileys.useMultiFileAuthState(this.authDir)
     this.authState = state
     this.saveCreds = saveCreds
+    this.pairedAtStart = !!(state.creds?.registered || state.creds?.me?.id)
     this.store.load()
     if (this.options.fetchLatestVersion !== false && typeof this.baileys.fetchLatestWaWebVersion === 'function') {
       try {
@@ -551,8 +556,8 @@ class BaileysClient extends EventEmitter {
       auth: { creds: this.authState.creds, keys },
       logger: blogger,
       markOnlineOnConnect: false,
-      // Padrão: histórico sob demanda. syncFullHistory false em todo socket (antes e depois do pareamento);
-      // só liga com BAILEYS_SYNC_FULL_HISTORY=true (ou setBackgroundSync(true)) e sessão já pareada.
+      // Sem creds.me (aguardando QR) sempre false: com true o WhatsApp fechou com 428 antes do QR.
+      // Pareada: true por padrão, para o celular mandar o período offline (RECENT); BAILEYS_SYNC_FULL_HISTORY=false desliga.
       // shouldSyncHistoryMessage aceita todos os tipos (INITIAL_BOOTSTRAP, RECENT, ON_DEMAND, PUSH_NAME...),
       // que também trazem o mapa LID → telefone.
       syncFullHistory: this.socketSyncFullHistory(),
@@ -567,11 +572,10 @@ class BaileysClient extends EventEmitter {
       },
       cachedGroupMetadata: async (jid) => this.groupCache.get(jid)?.meta
     }
-    // Perfil de cliente web recomendado pela doc do Baileys (Browsers.macOS('Chrome'), webSubPlatform WEB_BROWSER).
-    // "Desktop" anuncia app nativo (DARWIN) e só volta com BAILEYS_SYNC_FULL_HISTORY=true explícito.
+    // Sempre perfil de cliente web (Browsers.macOS('Chrome'), webSubPlatform WEB_BROWSER), mesmo com histórico:
+    // "Desktop" anuncia app nativo (DARWIN) e o WhatsApp fechava com 428.
     if (b.Browsers && typeof b.Browsers.macOS === 'function') {
-      const desktop = this.options.syncFullHistory === true && socketOptions.syncFullHistory
-      socketOptions.browser = b.Browsers.macOS(desktop ? 'Desktop' : 'Chrome')
+      socketOptions.browser = b.Browsers.macOS('Chrome')
     }
     if (this.baileysVersion) socketOptions.version = this.baileysVersion
     this.lastSocketSyncFullHistory = socketOptions.syncFullHistory
@@ -642,9 +646,11 @@ class BaileysClient extends EventEmitter {
       this.qr = null
       this.reconnectAttempts = 0
       this.disconnectNotified = false
-      // Reconexão: o período offline chega no primeiro bloco INITIAL_BOOTSTRAP/RECENT/FULL, que pode não ter
-      // isLatest; esse bloco já emite history_ready para o CRM puxar o histórico (fetchMessages).
-      if (this.connectedOnce) this.historyReadyAfterReconnect = true
+      // Sessão que já estava pareada (creds.me antes deste processo ou reconexão): o período offline chega em
+      // vários blocos, nem sempre com isLatest; o lote inteiro vira um único history_ready.
+      if (this.connectedOnce || this.pairedAtStart) {
+        this.historyBatch = this.historyBatch || { syncType: null, chats: 0, messages: 0 }
+      }
       this.connectedOnce = true
       this._refreshInfo()
       this._setState('CONNECTED')
@@ -830,6 +836,8 @@ class BaileysClient extends EventEmitter {
   async destroy () {
     this.destroyed = true
     this._stopWatchdog()
+    if (this.historyReadyTimer) clearTimeout(this.historyReadyTimer)
+    this.historyReadyTimer = null
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -872,7 +880,7 @@ class BaileysClient extends EventEmitter {
     return !!(creds?.registered || creds?.me?.id) || this.connectedOnce
   }
 
-  /** syncFullHistory do próximo socket: false até parear; depois, BAILEYS_SYNC_FULL_HISTORY / setBackgroundSync. */
+  /** syncFullHistory do próximo socket: false até parear (creds.me); depois, BAILEYS_SYNC_FULL_HISTORY / setBackgroundSync. */
   socketSyncFullHistory () {
     return this.isRegistered() ? this.backgroundSync : false
   }
@@ -945,17 +953,36 @@ class BaileysClient extends EventEmitter {
       this._resolveOnDemand({ peerDataRequestSessionId, chatIds: chatJids, syncType: typeName, progress: progress ?? null, isLatest: isLatest ?? null, received: fresh.length })
     }
     this.emit('history_sync', { syncType: typeName, progress: progress ?? null, isLatest: isLatest ?? null, chats: (chats || []).length, messages: (messages || []).length, fresh: fresh.length })
-    const bulk = typeName === 'INITIAL_BOOTSTRAP' || typeName === 'RECENT' || typeName === 'FULL'
-    if (bulk && (isLatest === true || this.historyReadyAfterReconnect)) {
-      this.historyReadyAfterReconnect = false
-      this.emit('history_ready', {
-        syncType: typeName,
-        isLatest: isLatest === true,
-        chats: (chats || []).length,
-        messages: (messages || []).length
-      })
+    if (typeName === 'INITIAL_BOOTSTRAP' || typeName === 'RECENT' || typeName === 'FULL') {
+      this._collectHistoryReady({ syncType: typeName, isLatest: isLatest === true, chats: (chats || []).length, messages: (messages || []).length })
     }
     await this._emitHistoryMessages(fresh)
+  }
+
+  _collectHistoryReady ({ syncType, isLatest, chats, messages }) {
+    const batch = this.historyBatch
+    if (!batch) {
+      if (isLatest) this.emit('history_ready', { syncType, isLatest: true, chats, messages })
+      return
+    }
+    batch.syncType = syncType
+    batch.chats += chats
+    batch.messages += messages
+    if (isLatest) {
+      this._flushHistoryBatch(true)
+      return
+    }
+    if (this.historyReadyTimer) clearTimeout(this.historyReadyTimer)
+    this.historyReadyTimer = setTimeout(() => this._flushHistoryBatch(false), this._optMs('historyReadyDebounceMs', 5000))
+  }
+
+  _flushHistoryBatch (isLatest) {
+    if (this.historyReadyTimer) clearTimeout(this.historyReadyTimer)
+    this.historyReadyTimer = null
+    const batch = this.historyBatch
+    this.historyBatch = null
+    if (!batch || !batch.syncType || this.destroyed) return
+    this.emit('history_ready', { syncType: batch.syncType, isLatest, chats: batch.chats, messages: batch.messages })
   }
 
   // Webhook só para id novo e dentro da janela de idade: o ingest do Floume trata webhook "message" como
