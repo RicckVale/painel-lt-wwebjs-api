@@ -50,3 +50,44 @@ Em produção, a sessão `baileys-f28787ad-…` (processo no ar desde 25/11) fic
   - "Watchdog do socket conectado": uma falha não reconecta; duas falhas encerram com 408 e agendam a reconexão (com e sem `close` emitido pelo `end()`); o `destroy` limpa o timer; o socket recebe os timeouts do ambiente.
   - "após reconexão, o primeiro RECENT…": um único `history_ready`, sem webhook `message` para mensagem com mais de 900 s, e a mensagem gravada no store.
 - Em produção, depois do deploy: num socket mudo aparecem os logs `Ping do watchdog Baileys falhou` (2x) e `Socket Baileys sem resposta: encerrando para reconectar`, depois `ready` e um `history_ready` com `syncType` `RECENT`/`INITIAL_BOOTSTRAP`.
+
+## Complemento: o celular não mandava o período offline (29/11, tarde)
+
+### Problema
+
+Com o watchdog em produção (commit `9bf1861`), a sessão `f28787ad` voltou a `CONNECTED` às 13:22. Mesmo assim, a mensagem mais nova do `floume-store.json` (16.446 mensagens em 391 chats) continuou sendo de 25/11 15:09 UTC. O CRM não era o filtro: o celular não entregou o buraco.
+
+### Causa
+
+- `socketSyncFullHistory()` só ligava com `backgroundSync`, que só era `true` com `BAILEYS_SYNC_FULL_HISTORY=true`. Em produção essa env não está definida, então o socket pareado não pedia histórico ao celular. O `fetchMessageHistory` só busca o passado e não preenche de 25/11 em diante.
+- O `history_ready` pós-reconexão só armava com `connectedOnce` (não valia para o restart do processo). Também disparava no primeiro bloco e esquecia os seguintes.
+
+### O que mudou
+
+- **`syncFullHistory`:**
+  - A sessão sem `creds.me` continua com `false`, para o QR não cair em 428.
+  - A sessão pareada pede `true` por padrão. `BAILEYS_SYNC_FULL_HISTORY=false` continua desligando.
+  - O perfil é sempre `Browsers.macOS('Chrome')`; o ramo que trocava para `Desktop` foi apagado. O 428 antigo vinha de `true` + Desktop (app nativo), não do histórico sozinho.
+- **Lote de histórico** (`_collectHistoryReady`/`_flushHistoryBatch`):
+  - No `open` de uma sessão que já estava pareada (`creds.me` antes deste processo, ou reconexão), os blocos `INITIAL_BOOTSTRAP`/`RECENT`/`FULL` se juntam.
+  - Com `isLatest: true`, emite na hora. Sem ele, emite depois de `BAILEYS_HISTORY_READY_DEBOUNCE_MS` (padrão 5000) sem bloco novo.
+  - É um único `history_ready` por lote, com as contagens somadas. Ele substitui o "primeiro bloco emite" da entrada anterior.
+  - `ON_DEMAND` fica de fora. Mensagem com mais de 900 s continua sem webhook `message`.
+- `src/sessions.js` repassa `historyReadyDebounceMs` ao client, ao lado das outras opções.
+
+### Como conferir
+
+- `npm test` no wwebjs: 60 testes verdes. Os testes cobrem:
+  - pareada nasce com `syncFullHistory` true e Chrome;
+  - sem parear fica false;
+  - a opção false desliga;
+  - o 515 pós-QR reconecta com Chrome;
+  - dois `RECENT` após reconexão geram um só `history_ready` depois do intervalo;
+  - sessão pareada ao subir o processo junta os blocos até `isLatest`;
+  - mensagem antiga não vira webhook `message`.
+- Em produção, depois do deploy e do restart: o log não deve ter 428 depois do `open`. Deve sair um `history_ready` e o store deve ganhar mensagens de 25/11 em diante.
+
+### Risco a acompanhar
+
+- O socket logo após a leitura do QR (restart 515) agora sobe com `syncFullHistory: true` + Chrome. Antes era false. Se aparecer 428 em loop logo após um QR novo, use `BAILEYS_SYNC_FULL_HISTORY=false` como contorno.
+- O `.env.example` ainda traz `BAILEYS_SYNC_FULL_HISTORY=FALSE`. Instalação que copiar esse arquivo fica sem histórico.

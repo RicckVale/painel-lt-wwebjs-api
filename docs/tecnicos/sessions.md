@@ -58,26 +58,28 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 
 ## Sincronização de histórico
 
-- **Padrão: histórico sob demanda.** Todo socket sobe com `syncFullHistory: false`, antes e depois do pareamento, e com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER.
+- **Perfil sempre Chrome.** Todo socket sobe com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER. O ramo que trocava para `Desktop` foi removido em 29/11.
+- **`syncFullHistory` (desde 29/11):** a sessão sem `creds.me` (aguardando QR) sobe sempre com `false`. A sessão pareada pede `true` por padrão, para o celular mandar o período em que a sessão ficou muda (blocos `RECENT`). `BAILEYS_SYNC_FULL_HISTORY=false` desliga.
 - `shouldSyncHistoryMessage: () => true`: INITIAL_BOOTSTRAP, RECENT, ON_DEMAND e demais tipos são processados e trazem também o mapa LID → telefone.
-- O histórico completo só liga com `BAILEYS_SYNC_FULL_HISTORY=true` explícito (ou `setBackgroundSync(true)`) **e** sessão já pareada (`client.socketSyncFullHistory()`). O perfil `Browsers.macOS('Desktop')` só volta com a env explícita em `true`.
-- **Por que não é mais o padrão:** com `syncFullHistory: true` + `Desktop`, o Baileys se anuncia como app nativo (`webSubPlatform` DARWIN/WIN32).
+- A regra fica em `client.socketSyncFullHistory()`: sessão pareada (`creds.me`, `registered` ou `connectedOnce`) usa `backgroundSync`, que vem de `BAILEYS_SYNC_FULL_HISTORY` (padrão `true`) ou de `setBackgroundSync`.
+- **Por que o Desktop saiu:** com `syncFullHistory: true` + `Desktop`, o Baileys se anuncia como app nativo (`webSubPlatform` DARWIN/WIN32).
   - Em 25/11, a primeira conexão caía com 428 antes do QR.
   - Depois, já com a primeira conexão sem histórico completo, o QR era lido e o 515 chegava, mas a **reconexão pós-QR** subia pareada com `syncFullHistory: true` + Desktop. O WhatsApp fechava com 428 "Connection Terminated" em loop e a sessão nunca chegava a `ready`.
-- **Restart pós-QR (515):** reconecta na hora, sem contar como queda e sem ligar o histórico completo. É reconhecido por:
+- **Restart pós-QR (515):** reconecta na hora, sem contar como queda. O socket seguinte já tem `creds.me`, então pede o histórico, sempre com o perfil Chrome. É reconhecido por:
   - `statusCode` 515
   - `attrs.code` 515 no `stream:error` (`err.data`)
   - mensagem "restart required"
   - 428 que chega logo depois do `creds.update` com `me` (QR lido) e antes do primeiro `open`
 - No QR, o Baileys preenche `creds.me`; `creds.registered` só vira `true` no código de pareamento. Por isso `isRegistered()` considera os dois.
 - `messaging-history.set` entra numa fila assíncrona por sessão (blocos de 200 com `setImmediate`) e grava no store do `fetchMessages`, com upsert por id.
-- Webhook `message` só para id novo e só até `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS` (900 s), porque o ingest trata esse webhook como ao vivo. A janela vale só para essa mensagem ao vivo. Quando `INITIAL_BOOTSTRAP`, `RECENT` ou `FULL` termina com `isLatest: true`, sai um único webhook `history_ready` com `{ syncType, isLatest: true, chats, messages }` (contagens do bloco). O CRM sincroniza por esse evento, com `historical: true`.
+- Webhook `message` só para id novo e só até `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS` (900 s), porque o ingest trata esse webhook como ao vivo. A janela vale só para essa mensagem ao vivo. Quando `INITIAL_BOOTSTRAP`, `RECENT` ou `FULL` termina com `isLatest: true`, sai um único webhook `history_ready` com `{ syncType, isLatest, chats, messages }`. O CRM sincroniza por esse evento, com `historical: true`.
+- **Lote de sessão já pareada:** no `open` de uma sessão que já estava pareada (`creds.me` antes deste processo, ou reconexão), os blocos `INITIAL_BOOTSTRAP`/`RECENT`/`FULL` se juntam num lote. Com `isLatest: true`, o `history_ready` sai na hora. Sem ele, sai depois de `BAILEYS_HISTORY_READY_DEBOUNCE_MS` (5 s) sem bloco novo. É um único aviso por lote, com as contagens somadas e o `syncType` do último bloco. `ON_DEMAND` fica fora do lote e não emite `history_ready`. Na primeira conexão de uma sessão recém-pareada, só o `isLatest: true` avisa.
 - `POST /chat/syncHistory` e `POST /client/syncHistory` (`controllers/historySync.js`) chamam `fetchMessageHistory(count|50, chave da mensagem de menor messageTimestamp, messageTimestamp)` e esperam a resposta ON_DEMAND por até 15 s. A chave tem `remoteJid`, `id`, `fromMe` e, em grupo, `participant` quando existe. O waiter casa `@g.us`, `@lid` e `@s.whatsapp.net` do mesmo usuário. Resposta que chega depois do timeout entra no store desse chat. As respostas possíveis:
   - sucesso: `{ success, syncType, progress, isLatest }`
   - pedido aceito e resposta ainda não chegou: `{ success: true, syncType: 'ON_DEMAND', pending: true }`
   - sem mensagem guardada: `history_sync_waiting_initial`
   - desconectado: 422 `history_sync_not_connected`
-- `POST /client/setBackgroundSync/:sessionId { flag }` **existe e não é 501**. Ele só liga (`true`) ou desliga (`false`) o `syncFullHistory` das próximas conexões da sessão pareada, sem apagar o store. O padrão é desligado. Ligado por esta rota, o perfil continua Chrome (Desktop só com a env).
+- `POST /client/setBackgroundSync/:sessionId { flag }` **existe e não é 501**. Ele só liga (`true`) ou desliga (`false`) o `syncFullHistory` das próximas conexões da sessão pareada, sem apagar o store. O padrão é ligado (`BAILEYS_SYNC_FULL_HISTORY`). O perfil é sempre Chrome.
 - `fetchMessages`, se o store do chat tem menos mensagens que o `limit`, espera o `fetchMessageHistory` até `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS` (15 s) e só então responde. Isso não depende de `syncFullHistory`. Sem mensagem antiga para usar de chave, devolve o que já tem, sem 500. `getProfilePicUrl` aceita `@c.us`, `@s.whatsapp.net` e `@lid`.
 
 ## Reconexão
@@ -101,7 +103,7 @@ Uma conexão TCP meio-aberta deixa o ws em OPEN sem que o Baileys emita `close`,
 - Com a sessão em `CONNECTED`, a cada `BAILEYS_PROBE_INTERVAL_MS` (90 s; 0 desliga) o watchdog confere `ws.isOpen` e manda o mesmo ping de aplicação do keep-alive (`iq` `w:p`/`ping` via `sock.query`), com timeout de `BAILEYS_PROBE_TIMEOUT_MS` (20 s). Silêncio de mensagem não conta como queda.
 - Depois de `BAILEYS_PROBE_MAX_FAILURES` falhas seguidas (2), chama `sock.end()` com código 408, e a reconexão segue pelo `_onClose`/`_scheduleReconnect` de sempre. Se `end()` não emitir `close` dentro do timeout, o próprio watchdog chama `_onClose` com 408 e larga o socket antigo. Uma falha isolada não reconecta, e um sucesso zera a contagem.
 - O timer não usa `unref`. Ele é limpo no `close`, no `_connect` e no `destroy`.
-- **Período offline:** depois de uma reconexão (`connectedOnce` já era true), o primeiro bloco `INITIAL_BOOTSTRAP`, `RECENT` ou `FULL` emite um único `history_ready`, mesmo com `isLatest: false`. Assim o CRM puxa o buraco pelo `fetchMessages`. `ON_DEMAND` continua sem `history_ready`, e o teto de 900 s do webhook `message` não muda.
+- **Período offline:** a sessão pareada pede o histórico ao celular (`syncFullHistory`). O lote de blocos após o `open` vira um único `history_ready` (ver "Lote de sessão já pareada" em Sincronização de histórico), e o CRM puxa o buraco pelo `fetchMessages`. O teto de 900 s do webhook `message` não muda.
 
 ## Rotas sem equivalente no Baileys
 
@@ -122,6 +124,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- Buraco de mensagens depois da queda: a sessão pareada passa a pedir `syncFullHistory` (sempre com perfil Chrome, sem Desktop), e os blocos de histórico após o `open` saem num único `history_ready` (`isLatest` ou 5 s sem bloco novo). Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md` (seção "Complemento: o celular não mandava o período offline")
 - Socket zumbi: watchdog com ping `w:p` derruba a conexão muda depois de 2 falhas seguidas e reconecta sozinho, o keep-alive e os timeouts vêm do ambiente, e o primeiro bloco de histórico após a reconexão emite `history_ready`. Ver `../2026/11/semana-48/29112026_fix_baileys_socket_zumbi.md`
 - Subida da conversa: a chave do `fetchMessageHistory` é a mensagem mais antiga, e o ON_DEMAND de grupo casa JID equivalente (inclusive depois do timeout). Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Subida da conversa")
 - Inbox ao conectar: `fetchMessages` espera o histórico sob demanda, e o fim de `INITIAL_BOOTSTRAP`/`RECENT`/`FULL` emite um único `history_ready`. Ver `../2026/11/semana-48/24112026_implementacao_baileys.md` (seção "Inbox ao conectar")
