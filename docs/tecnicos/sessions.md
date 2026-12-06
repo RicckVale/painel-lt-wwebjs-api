@@ -59,6 +59,7 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 ## Sincronização de histórico
 
 - **Perfil sempre Chrome.** Todo socket sobe com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER. O ramo que trocava para `Desktop` foi removido em 29/11.
+- **`markOnlineOnConnect: true` (desde 06/12):** todo socket envia presença `available` no `open`; com `false` (`unavailable`), o WhatsApp deixa a notificação apenas no celular e o companion não recebe `messages.upsert` nem o histórico.
 - **`syncFullHistory` (desde 29/11, à noite):** o socket do QR também pede `true` por padrão. O `requireFullSync` só entra no registro (`generateRegistrationNode`); o login depois do 515 não reenvia a flag. Com `false` no QR, o celular manda só a ponta (cerca de 15 mensagens nos chats ativos e 1 nos demais) e marca `accountSyncCounter`. `BAILEYS_SYNC_FULL_HISTORY=false` desliga no QR e na sessão já pareada.
 - `shouldSyncHistoryMessage: () => true`: INITIAL_BOOTSTRAP, RECENT, ON_DEMAND e demais tipos são processados e trazem também o mapa LID → telefone.
 - A regra fica em `client.socketSyncFullHistory()`: devolve `backgroundSync` em todo socket, pareado ou não. O valor vem de `BAILEYS_SYNC_FULL_HISTORY` (padrão `true`) ou de `setBackgroundSync`. O perfil continua Chrome, então `webSubPlatform` segue WEB_BROWSER.
@@ -128,6 +129,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 06/12/2026 — `markOnlineOnConnect: true` no `_connect` para enviar presença `available` no `open` e receber mensagens/histórico na API além da notificação no celular. Ver `../2026/12/semana-49/06122026_fix_mark_online_on_connect_baileys.md`
 - 06/12/2026 — `stream:error` cujo único filho é `ack` (`class=status` ou `type=media`, sem `code`) só é logado e não derruba a sessão: o `ws` troca o listener `CB:stream:error` do Baileys por um nosso, e os demais stream:error seguem os handlers originais. Ver `../2026/12/semana-49/06122026_fix_stream_error_ack_baileys.md`
 - 06/12/2026 — o `notify` seguinte a um stub sem conteúdo passa a emitir o webhook `message` uma vez. O log `timed out waiting for message` é timeout de IQ, não o nó ao vivo. Ver `../2026/12/semana-49/06122026_fix_mensagem_ao_vivo_baileys.md`
 - 06/12/2026 — sessão CONNECTED que responde ping e mesmo assim não recebe mensagem cai com 408 depois de `BAILEYS_INBOUND_SILENCE_MS` (padrão 2 h) e reconecta sem logout. Ver `../2026/12/semana-49/06122026_fix_silencio_mensagem_baileys.md`
