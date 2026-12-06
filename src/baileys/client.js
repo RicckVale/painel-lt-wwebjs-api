@@ -476,6 +476,10 @@ class BaileysClient extends EventEmitter {
     this.probeTimer = null
     this.probeFailures = 0
     this.probing = false
+    this.droppingSocket = false
+    // Relógio de silêncio de mensagem: começa no connection open. Ping ok não zera.
+    this.lastInboundAt = null
+    this.lastInboundEvent = null
     // Lote de histórico de uma sessão que já estava pareada: junta INITIAL_BOOTSTRAP/RECENT/FULL até isLatest
     // ou até historyReadyDebounceMs sem bloco novo, e só então emite um history_ready.
     this.pairedAtStart = false
@@ -612,8 +616,14 @@ class BaileysClient extends EventEmitter {
     ev.on('contacts.upsert', guard('contacts.upsert', (list) => list.forEach((c) => this.store.upsertContact(c))))
     ev.on('contacts.update', guard('contacts.update', (list) => list.forEach((c) => this.store.upsertContact(c))))
     ev.on('lid-mapping.update', guard('lid-mapping.update', (m) => this.store.addLidMapping(m?.lid, m?.pn)))
-    ev.on('messages.upsert', guard('messages.upsert', (u) => this._onMessagesUpsert(u)))
-    ev.on('messages.update', guard('messages.update', (list) => this._onMessagesUpdate(list)))
+    ev.on('messages.upsert', guard('messages.upsert', (u) => {
+      this._noteInbound('messages.upsert')
+      return this._onMessagesUpsert(u)
+    }))
+    ev.on('messages.update', guard('messages.update', (list) => {
+      this._noteInbound('messages.update')
+      return this._onMessagesUpdate(list)
+    }))
     ev.on('groups.update', guard('groups.update', (list) => list.forEach((g) => this._invalidateGroup(g.id))))
     ev.on('group-participants.update', guard('group-participants.update', (u) => this._onGroupParticipants(u)))
     ev.on('call', guard('call', (calls) => (calls || []).forEach((call) => this.emit('call', {
@@ -655,6 +665,7 @@ class BaileysClient extends EventEmitter {
       this.connectedOnce = true
       this._refreshInfo()
       this._setState('CONNECTED')
+      this._noteInbound('connection.open')
       this._enableTcpKeepAlive(this.sock)
       this._startWatchdog(this.sock)
       this.emit('authenticated')
@@ -670,6 +681,19 @@ class BaileysClient extends EventEmitter {
   // ===== Watchdog da conexão =====
   // TCP meio-aberto: o ws segue OPEN e o Baileys não emite close. O keep-alive dele (7.x) só chama end()
   // quando nada chega do servidor; ping que estoura vira só log. Por isso o watchdog faz o próprio ping.
+  // Ping que responde não prova que mensagem chega: o relógio de silêncio (inboundSilenceMs) derruba
+  // o mesmo socket com 408 se não houver messages.upsert nem messages.update. Nunca faz logout.
+
+  _noteInbound (event) {
+    this.lastInboundAt = Date.now()
+    this.lastInboundEvent = event
+  }
+
+  _inboundSilenceExceeded () {
+    const limit = this._optMs('inboundSilenceMs', 2 * 60 * 60 * 1000)
+    if (!limit || !this.lastInboundAt || this.state !== 'CONNECTED') return false
+    return Date.now() - this.lastInboundAt >= limit
+  }
 
   _enableTcpKeepAlive (sock) {
     const ws = sock?.ws?.socket
@@ -699,6 +723,15 @@ class BaileysClient extends EventEmitter {
 
   async _probe (sock) {
     if (this.destroyed || this.probing || this.sock !== sock || this.state !== 'CONNECTED') return
+    if (this._inboundSilenceExceeded()) {
+      this.probing = true
+      try {
+        await this._dropUnresponsiveSocket(sock, 'silence')
+      } finally {
+        this.probing = false
+      }
+      return
+    }
     const timeoutMs = this._optMs('probeTimeoutMs', 20000)
     this.probing = true
     let failure = null
@@ -715,24 +748,50 @@ class BaileysClient extends EventEmitter {
     }
     if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED') return
     if (!failure) {
+      // Ping ok não zera o relógio de mensagem: foi isso que mascarou dias sem inbound.
       this.probeFailures = 0
       return
     }
     this.probeFailures++
     const maxFailures = Math.max(1, this._optMs('probeMaxFailures', 2))
-    logger.warn({ sessionId: this.sessionId, failures: this.probeFailures, maxFailures, reason: String(failure.message || '').slice(0, 200) }, 'Ping do watchdog Baileys falhou')
-    if (this.probeFailures >= maxFailures) await this._dropUnresponsiveSocket(sock)
+    logger.warn({
+      sessionId: this.sessionId,
+      failures: this.probeFailures,
+      maxFailures,
+      reason: 'ping',
+      detail: String(failure.message || '').slice(0, 200),
+      lastInboundEvent: this.lastInboundEvent || null,
+      lastInboundAt: this.lastInboundAt || null
+    }, 'Ping do watchdog Baileys falhou')
+    if (this.probeFailures >= maxFailures) await this._dropUnresponsiveSocket(sock, 'ping')
   }
 
   // Derruba o socket mudo para o connection.update close cair no _onClose/_scheduleReconnect de sempre.
-  async _dropUnresponsiveSocket (sock) {
+  // cause: 'ping' (sem resposta ao w:p) ou 'silence' (sem messages.upsert/update). Nunca logout.
+  async _dropUnresponsiveSocket (sock, cause = 'ping') {
+    if (this.destroyed || this.droppingSocket || this.sock !== sock || this.state !== 'CONNECTED') return
+    this.droppingSocket = true
     this._stopWatchdog()
-    const error = Object.assign(new Error('Socket sem resposta ao ping (watchdog)'), { output: { statusCode: DisconnectCode.timedOut } })
-    logger.warn({ sessionId: this.sessionId, code: DisconnectCode.timedOut }, 'Socket Baileys sem resposta: encerrando para reconectar')
+    const silence = cause === 'silence'
+    const error = Object.assign(
+      new Error(silence ? 'Silêncio de mensagem inbound (watchdog)' : 'Socket sem resposta ao ping (watchdog)'),
+      { output: { statusCode: DisconnectCode.timedOut } }
+    )
+    logger.warn({
+      sessionId: this.sessionId,
+      code: DisconnectCode.timedOut,
+      reason: silence ? 'silence' : 'ping',
+      lastInboundEvent: this.lastInboundEvent || null,
+      lastInboundAt: this.lastInboundAt || null
+    }, silence
+      ? 'Silêncio de mensagem Baileys: encerrando para reconectar'
+      : 'Socket Baileys sem resposta: encerrando para reconectar')
     try {
       await withTimeout(Promise.resolve(sock.end?.(error)), this._optMs('probeTimeoutMs', 20000), 'end')
     } catch (err) {
       logger.warn({ sessionId: this.sessionId, err: err.message }, 'Encerramento do socket Baileys não terminou')
+    } finally {
+      this.droppingSocket = false
     }
     if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED') return
     // end() não emitiu close (socket já marcado como fechado ou ws.close travado): mesmo caminho de queda.

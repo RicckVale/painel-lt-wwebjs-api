@@ -53,6 +53,9 @@ const baileysDefaultQueryTimeoutMs = Math.max(5000, parseInt(process.env.BAILEYS
 const baileysProbeIntervalMs = Math.max(0, parseInt(process.env.BAILEYS_PROBE_INTERVAL_MS || '90000', 10))
 const baileysProbeTimeoutMs = Math.max(1000, parseInt(process.env.BAILEYS_PROBE_TIMEOUT_MS || '20000', 10))
 const baileysProbeMaxFailures = Math.max(1, parseInt(process.env.BAILEYS_PROBE_MAX_FAILURES || '2', 10))
+// Sem messages.upsert/update por este tempo, com a sessão CONNECTED, o watchdog derruba o socket (408).
+// Ping que responde não zera. 0 desliga. O padrão é 2 horas: mensagem perdida no buraco não volta no histórico.
+const baileysInboundSilenceMs = Math.max(0, parseInt(process.env.BAILEYS_INBOUND_SILENCE_MS || String(2 * 60 * 60 * 1000), 10))
 // Mantido só para a limpeza de Chrome órfão deixado pela versão antiga (whatsapp-web.js)
 const cleanupOrphanBrowsersOnStartup = (process.env.CLEANUP_ORPHAN_BROWSERS_ON_STARTUP || 'true').toLowerCase() === 'true'
 
@@ -90,5 +93,6 @@ module.exports = {
   baileysDefaultQueryTimeoutMs,
   baileysProbeIntervalMs,
   baileysProbeTimeoutMs,
-  baileysProbeMaxFailures
+  baileysProbeMaxFailures,
+  baileysInboundSilenceMs
 }

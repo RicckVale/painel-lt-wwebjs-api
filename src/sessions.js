@@ -8,7 +8,8 @@ const sessionLocks = new Map()
 const {
   baseWebhookURL, sessionFolderPath, maxAttachmentSize, setMessagesAsSeen, baileysLogLevel, baileysFetchLatestVersion, baileysSyncFullHistory,
   baileysHistoryWebhookMaxAgeSeconds, baileysHistoryReadyDebounceMs, baileysHistoryOnDemandTimeoutMs, baileysStoreMaxMessagesPerChat, baileysStorePersistMessagesPerChat,
-  baileysKeepAliveIntervalMs, baileysConnectTimeoutMs, baileysDefaultQueryTimeoutMs, baileysProbeIntervalMs, baileysProbeTimeoutMs, baileysProbeMaxFailures
+  baileysKeepAliveIntervalMs, baileysConnectTimeoutMs, baileysDefaultQueryTimeoutMs, baileysProbeIntervalMs, baileysProbeTimeoutMs, baileysProbeMaxFailures,
+  baileysInboundSilenceMs
 } = require('./config')
 const { triggerWebhook, isEventEnabled, sendMessageSeenStatus, sleep } = require('./utils')
 const { logger } = require('./logger')
@@ -126,6 +127,7 @@ const setupSession = async (sessionId) => {
         probeIntervalMs: baileysProbeIntervalMs,
         probeTimeoutMs: baileysProbeTimeoutMs,
         probeMaxFailures: baileysProbeMaxFailures,
+        inboundSilenceMs: baileysInboundSilenceMs,
         historyOnDemandTimeoutMs: baileysHistoryOnDemandTimeoutMs,
         storeMaxMessagesPerChat: baileysStoreMaxMessagesPerChat,
         storePersistMessagesPerChat: baileysStorePersistMessagesPerChat

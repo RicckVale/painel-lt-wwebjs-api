@@ -513,8 +513,8 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
   const { BaileysClient } = require('../src/baileys/client')
   const directClients = []
   const probeOptions = { fetchLatestVersion: false, probeIntervalMs: 20, probeTimeoutMs: 50, probeMaxFailures: 2 }
-  const startOpen = async (dirName, query) => {
-    const client = new BaileysClient({ sessionId: dirName, authDir: path.join(process.env.SESSIONS_PATH, dirName), options: probeOptions })
+  const startOpen = async (dirName, query, extra = {}) => {
+    const client = new BaileysClient({ sessionId: dirName, authDir: path.join(process.env.SESSIONS_PATH, dirName), options: { ...probeOptions, ...extra } })
     directClients.push(client)
     await client.initialize()
     const sock = client.sock
@@ -549,16 +549,82 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
 
   it('duas falhas seguidas encerram o socket com 408 e agendam a reconexão (end sem close)', async () => {
     const query = jest.fn(async () => { throw new Error('ping timed out') })
-    const { client, sock } = await startOpen('direto-probe-duas', query)
+    const { client, sock } = await startOpen('direto-probe-duas', query, { inboundSilenceMs: 3600000 })
     await waitFor(() => client.reconnectTimer)
     expect(query).toHaveBeenCalledTimes(2)
     expect(sock.end).toHaveBeenCalledTimes(1)
     expect(sock.end.mock.calls[0][0].output.statusCode).toBe(408)
+    expect(sock.end.mock.calls[0][0].message).toMatch(/ping/)
+    expect(sock.logout).not.toHaveBeenCalled()
+    expect(client.loggedOut).toBe(false)
     expect(client.getStateSync()).toBe('OPENING')
     expect(client.probeTimer).toBeNull()
     const next = await waitFor(() => (client.sock && client.sock !== sock ? client.sock : null))
     expect(client.reconnectAttempts).toBe(1)
     expect(next.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
+  })
+
+  it('silêncio de mensagem com ping ok encerra com 408 e reconecta sem logout', async () => {
+    const { logger } = require('../src/logger')
+    const warn = jest.spyOn(logger, 'warn')
+    const query = jest.fn(async () => ({ tag: 'iq', attrs: { type: 'result' } }))
+    const { client, sock } = await startOpen('direto-silencio', query, { probeIntervalMs: 30, inboundSilenceMs: 80 })
+    await waitFor(() => sock.end.mock.calls.length >= 1)
+    expect(query.mock.calls.length).toBeGreaterThan(0)
+    expect(sock.end).toHaveBeenCalledTimes(1)
+    expect(sock.end.mock.calls[0][0].output.statusCode).toBe(408)
+    expect(sock.end.mock.calls[0][0].message).toMatch(/[Ss]ilêncio/)
+    expect(sock.logout).not.toHaveBeenCalled()
+    expect(client.loggedOut).toBe(false)
+    expect(client.terminal).toBe(false)
+    expect(client.lastInboundEvent).toBe('connection.open')
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'direto-silencio', reason: 'silence', lastInboundEvent: 'connection.open' }),
+      expect.any(String)
+    )
+    expect(client.getStateSync()).toBe('OPENING')
+    const next = await waitFor(() => (client.sock && client.sock !== sock ? client.sock : null))
+    expect(client.reconnectAttempts).toBe(1)
+    expect(next.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
+    warn.mockRestore()
+  })
+
+  it('messages.upsert adia a queda por silêncio; ping ok não zera o relógio', async () => {
+    const query = jest.fn(async () => ({ tag: 'iq', attrs: { type: 'result' } }))
+    const { client, sock } = await startOpen('direto-silencio-upsert', query, { probeIntervalMs: 30, inboundSilenceMs: 200 })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(sock.end).not.toHaveBeenCalled()
+    sock.ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key: { remoteJid: '5511999999999@s.whatsapp.net', fromMe: false, id: 'SIL-UPSERT' },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+        message: { conversation: 'ainda chega' }
+      }]
+    })
+    expect(client.lastInboundEvent).toBe('messages.upsert')
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(query.mock.calls.length).toBeGreaterThan(0)
+    expect(sock.end).not.toHaveBeenCalled()
+    await waitFor(() => sock.end.mock.calls.length >= 1)
+    expect(sock.end.mock.calls[0][0].output.statusCode).toBe(408)
+    expect(sock.logout).not.toHaveBeenCalled()
+    expect(client.loggedOut).toBe(false)
+    expect(client.lastInboundEvent).toBe('messages.upsert')
+  })
+
+  it('messages.update adia a queda por silêncio', async () => {
+    const query = jest.fn(async () => ({ tag: 'iq', attrs: { type: 'result' } }))
+    const { client, sock } = await startOpen('direto-silencio-update', query, { probeIntervalMs: 30, inboundSilenceMs: 200 })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    sock.ev.emit('messages.update', [{ key: { remoteJid: '5511999999999@s.whatsapp.net', fromMe: false, id: 'SIL-UPD' }, update: { status: 3 } }])
+    expect(client.lastInboundEvent).toBe('messages.update')
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(sock.end).not.toHaveBeenCalled()
+    await waitFor(() => sock.end.mock.calls.length >= 1)
+    expect(sock.end.mock.calls[0][0].message).toMatch(/[Ss]ilêncio/)
+    expect(client.loggedOut).toBe(false)
+    expect(sock.logout).not.toHaveBeenCalled()
   })
 
   it('quando end() emite close, a reconexão sai pelo _onClose uma vez só', async () => {
