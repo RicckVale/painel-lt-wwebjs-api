@@ -32,6 +32,14 @@ const HISTORY_CHUNK = 200
 const ON_DEMAND_ALIAS_MS = 120_000
 const yieldLoop = () => new Promise((resolve) => setImmediate(resolve))
 
+// stream:error sem código próprio cujo único filho é um ack de status/mídia (não derruba a sessão).
+const isStatusAckStreamError = (node) => {
+  if (!node || node.attrs?.code || !Array.isArray(node.content) || node.content.length !== 1) return false
+  const [child] = node.content
+  if (!child || child.tag !== 'ack') return false
+  return child.attrs?.class === 'status' || child.attrs?.type === 'media'
+}
+
 class HistorySyncError extends Error {
   constructor (message, statusCode) {
     super(message)
@@ -586,7 +594,31 @@ class BaileysClient extends EventEmitter {
     this.lastSocketSyncFullHistory = socketOptions.syncFullHistory
     const sock = b.makeWASocket(socketOptions)
     this.sock = sock
+    this._guardStatusAckStreamError(sock)
     this._bindSocket(sock)
+  }
+
+  // O Baileys encerra o socket em todo CB:stream:error (socket.js). O WhatsApp manda a cada ~50 min um
+  // stream:error cujo único filho é <ack class="status"/> (ou type="media"): não é queda, e reconectar
+  // recomeçava o histórico. Trocamos o listener: esse ack só é logado; qualquer outro stream:error
+  // (conflict, 401, 515, restart required...) segue para os handlers originais do Baileys, sem mudar nada.
+  _guardStatusAckStreamError (sock) {
+    const ws = sock?.ws
+    if (!ws || typeof ws.listeners !== 'function' || typeof ws.removeAllListeners !== 'function') return
+    const originals = ws.listeners('CB:stream:error')
+    ws.removeAllListeners('CB:stream:error')
+    ws.on('CB:stream:error', (node) => {
+      if (isStatusAckStreamError(node)) {
+        const [child] = node.content
+        logger.warn({
+          sessionId: this.sessionId,
+          ackClass: child.attrs.class || null,
+          ackType: child.attrs.type || null
+        }, 'stream:error de ack ignorado; a sessão Baileys segue conectada')
+        return
+      }
+      for (const fn of originals) fn.call(ws, node)
+    })
   }
 
   _bindSocket (sock) {

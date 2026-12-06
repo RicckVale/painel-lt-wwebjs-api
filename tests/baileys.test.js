@@ -17,6 +17,12 @@ const mockMakeSocket = () => {
   const ev = new EventEmitter()
   const sock = {
     ev,
+    // ws com um handler no lugar do CB:stream:error do Baileys: derruba o socket via end(), como o socket.js real.
+    ws: (() => {
+      const ws = new EventEmitter()
+      ws.on('CB:stream:error', (node) => { sock.end(Object.assign(new Error('Stream Errored'), { output: { statusCode: +(node.attrs?.code || 500) } })) })
+      return ws
+    })(),
     user: { id: '5511900000000:7@s.whatsapp.net', name: 'Loja Teste' },
     sendMessage: jest.fn(async (jid, content) => ({
       key: { remoteJid: jid, fromMe: true, id: `OUT${mockSockets.length}${Date.now()}` },
@@ -698,6 +704,58 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
     const calls = query.mock.calls.length
     await new Promise((resolve) => setTimeout(resolve, 80))
     expect(query.mock.calls.length).toBe(calls)
+  })
+})
+
+describe('stream:error de ack de status', () => {
+  const { BaileysClient } = require('../src/baileys/client')
+  const clients = []
+  const startOpen = async (dirName) => {
+    const client = new BaileysClient({ sessionId: dirName, authDir: path.join(process.env.SESSIONS_PATH, dirName), options: { fetchLatestVersion: false, probeIntervalMs: 0 } })
+    clients.push(client)
+    await client.initialize()
+    const sock = client.sock
+    sock.ev.emit('connection.update', { connection: 'open' })
+    return { client, sock }
+  }
+  const streamError = (attrs, content) => ({ tag: 'stream:error', attrs, content })
+
+  afterAll(async () => {
+    for (const c of clients) await c.destroy().catch(() => { })
+  })
+
+  it.each([
+    ['class status', { class: 'status', type: 'media' }],
+    ['só type media', { type: 'media' }]
+  ])('ack %s não encerra o socket, não agenda reconexão e mantém CONNECTED', async (_nome, ackAttrs) => {
+    const { client, sock } = await startOpen(`direto-ack-${_nome.replace(/\s/g, '-')}`)
+    sock.ws.emit('CB:stream:error', streamError({}, [{ tag: 'ack', attrs: ackAttrs }]))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sock.end).not.toHaveBeenCalled()
+    expect(client.reconnectTimer).toBeNull()
+    expect(client.sock).toBe(sock)
+    expect(client.getStateSync()).toBe('CONNECTED')
+  })
+
+  it('stream:error de verdade (conflict) segue para o end() do Baileys', async () => {
+    const { sock } = await startOpen('direto-ack-conflict')
+    sock.ws.emit('CB:stream:error', streamError({}, [{ tag: 'conflict', attrs: { type: 'replaced' } }]))
+    expect(sock.end).toHaveBeenCalledTimes(1)
+  })
+
+  it('stream:error com código (515) ou ack misturado com outro filho também encerra', async () => {
+    const { sock } = await startOpen('direto-ack-515')
+    sock.ws.emit('CB:stream:error', streamError({ code: '515' }, [{ tag: 'ack', attrs: { class: 'status' } }]))
+    expect(sock.end).toHaveBeenCalledTimes(1)
+    sock.ws.emit('CB:stream:error', streamError({}, [{ tag: 'ack', attrs: { class: 'status' } }, { tag: 'conflict', attrs: {} }]))
+    expect(sock.end).toHaveBeenCalledTimes(2)
+  })
+
+  it('socket real que cai por stream:error (conflict) reconecta como antes', async () => {
+    const { client, sock } = await startOpen('direto-ack-reconecta')
+    sock.end.mockImplementation((err) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: err } }))
+    sock.ws.emit('CB:stream:error', streamError({ code: '500' }, [{ tag: 'xml-not-well-formed', attrs: {} }]))
+    expect(client.reconnectTimer).not.toBeNull()
   })
 })
 
