@@ -567,7 +567,8 @@ class BaileysClient extends EventEmitter {
     const socketOptions = {
       auth: { creds: this.authState.creds, keys },
       logger: blogger,
-      markOnlineOnConnect: false,
+      // Manda presence available no open; com false o WhatsApp deixa a notificação só no celular.
+      markOnlineOnConnect: true,
       // O requireFullSync só entra no registro (QR). O login seguinte não reenvia a flag.
       // Por isso o socket do QR também pede o histórico. O perfil continua Chrome: Desktop + esta flag anunciava app nativo e o WhatsApp fechava com 428.
       // BAILEYS_SYNC_FULL_HISTORY=false desliga nas duas.

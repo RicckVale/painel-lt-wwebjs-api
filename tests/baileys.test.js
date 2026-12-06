@@ -516,6 +516,13 @@ describe('syncFullHistory: padrão histórico sob demanda', () => {
     expect(sock.opts.browser).toEqual(['Mac OS', 'Chrome', '14.4.1'])
   })
 
+  it('socket nasce com markOnlineOnConnect true (pareado e sem parear)', async () => {
+    const freshSock = await socketOf('sessao-nova')
+    const pairedSock = await socketOf('sessao-pareada')
+    expect(freshSock.opts.markOnlineOnConnect).toBe(true)
+    expect(pairedSock.opts.markOnlineOnConnect).toBe(true)
+  })
+
   it('opção false (BAILEYS_SYNC_FULL_HISTORY=false) desliga no QR e na pareada', async () => {
     const off = await startDirect('direto-pareada-off', { syncFullHistory: false })
     expect(off.sock.opts.syncFullHistory).toBe(false)
