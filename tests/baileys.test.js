@@ -226,6 +226,57 @@ describe('Sessão Baileys conectada', () => {
     expect(msg.fromMe).toBe(false)
     expect(msg.hasMedia).toBe(false)
     expect(webhooksOf('message_create').some((c) => c.body.data.message.id.id === '3EB0AAA111')).toBe(true)
+    expect(webhooksOf('message').filter((c) => c.body.data.message.id.id === '3EB0AAA111')).toHaveLength(1)
+  })
+
+  it('notify de entrada emite message uma vez; stub sem conteúdo não emite e o notify seguinte com o mesmo id emite uma vez', async () => {
+    await request(app).get('/session/start/sessao-retry').set(KEY).expect(202)
+    const sock = await socketOf('sessao-retry')
+    sock.ev.emit('connection.update', { connection: 'open' })
+    const id = 'RETRY-LIVE-1'
+    const key = { remoteJid: '5511933332222@s.whatsapp.net', fromMe: false, id }
+    const before = webhooksOf('message').filter((c) => c.body.data.message.id.id === id).length
+
+    // O Baileys faz upsert do stub (CIPHERTEXT) quando a decriptação falha e pede retry.
+    // O log "timed out waiting for message" é o query (IQ) que não volta — não chega outro nó.
+    sock.ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key,
+        messageTimestamp: 1732400300,
+        messageStubType: 2,
+        messageStubParameters: ['Message absent from node']
+      }]
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(webhooksOf('message').filter((c) => c.body.data.message.id.id === id)).toHaveLength(before)
+
+    sock.ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key,
+        pushName: 'Cliente',
+        messageTimestamp: 1732400301,
+        message: { conversation: 'chegou agora' }
+      }]
+    })
+    const hooks = await waitFor(() => {
+      const found = webhooksOf('message').filter((c) => c.body.data.message.id.id === id)
+      return found.length ? found : null
+    })
+    expect(hooks).toHaveLength(1)
+    expect(hooks[0].body.data.message.body).toBe('chegou agora')
+
+    sock.ev.emit('messages.upsert', {
+      type: 'notify',
+      messages: [{
+        key,
+        messageTimestamp: 1732400301,
+        message: { conversation: 'chegou agora' }
+      }]
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(webhooksOf('message').filter((c) => c.body.data.message.id.id === id)).toHaveLength(1)
   })
 
   it('ack do Baileys vira message_ack com a escala do whatsapp-web.js', async () => {

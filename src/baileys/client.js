@@ -1128,10 +1128,15 @@ class BaileysClient extends EventEmitter {
       if (raw.key.remoteJid === 'status@broadcast') continue
       const content = unwrapContent(raw.message)
       const ckey = contentKey(content)
-      const known = !!this.store.getMessage(this.store.canonicalChatId(raw.key.remoteJid, raw.key.remoteJidAlt), raw.key.id)
+      const stored = this.store.getMessage(this.store.canonicalChatId(raw.key.remoteJid, raw.key.remoteJidAlt), raw.key.id)
+      const known = !!stored
+      const hadContent = !!(known && contentKey(unwrapContent(stored.message)))
       // Enviada pela API: já está no store (_wrapSent), mas o message_create ainda precisa sair uma vez.
       const sentByApi = this.pendingOwnSends.delete(raw.key.id)
-      const isNew = !known || sentByApi
+      // Stub sem conteúdo (CIPHERTEXT / retry) entra no store e não emite. O notify seguinte, com o
+      // mesmo id e o texto, é a mensagem ao vivo: emite uma vez. Repetir o mesmo conteúdo não emite.
+      const gainedContent = known && !hadContent && !!ckey
+      const isNew = !known || sentByApi || gainedContent
 
       if (ckey === 'protocolMessage') {
         this._onProtocolMessage(raw, content.protocolMessage)
