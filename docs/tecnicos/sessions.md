@@ -96,6 +96,8 @@ O log de queda (`Conexão Baileys fechada; reconectando` ou `Conexão Baileys en
 | `forbidden` (403) / `multideviceMismatch` (411) | `auth_failure` + `disconnected` |
 | demais (queda de rede, timeout, 503) | backoff de 1s a 30s. Se já estava pareada: `change_state OPENING` e, depois de 3 falhas seguidas, um `disconnected` `CONNECTION_LOST` |
 
+`stream:error` de ack de status (`<ack class="status"/>`, vindo a cada ~50 min) não é queda: o Baileys o trataria como `badSession` 500 e reconectaria, recomeçando o histórico. O client o ignora (só loga `stream:error de ack ignorado`); conflict, 401, 515, restart required e ack com `code` continuam pelo `end()` do Baileys.
+
 ### Watchdog da sessão conectada (socket mudo)
 
 Uma conexão TCP meio-aberta deixa o ws em OPEN sem que o Baileys emita `close`, e a sessão para de receber mensagens. No Baileys 7.0.0-rc14, o keep-alive (`startKeepAliveRequest`) só chama `end()` quando nenhum frame chega do servidor. Quando o ping estoura o timeout, ele só registra o erro em log.
@@ -126,6 +128,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 06/12/2026 — `stream:error` cujo único filho é `ack` (`class=status` ou `type=media`, sem `code`) só é logado e não derruba a sessão: o `ws` troca o listener `CB:stream:error` do Baileys por um nosso, e os demais stream:error seguem os handlers originais. Ver `../2026/12/semana-49/06122026_fix_stream_error_ack_baileys.md`
 - 06/12/2026 — o `notify` seguinte a um stub sem conteúdo passa a emitir o webhook `message` uma vez. O log `timed out waiting for message` é timeout de IQ, não o nó ao vivo. Ver `../2026/12/semana-49/06122026_fix_mensagem_ao_vivo_baileys.md`
 - 06/12/2026 — sessão CONNECTED que responde ping e mesmo assim não recebe mensagem cai com 408 depois de `BAILEYS_INBOUND_SILENCE_MS` (padrão 2 h) e reconecta sem logout. Ver `../2026/12/semana-49/06122026_fix_silencio_mensagem_baileys.md`
 - 29/11/2026 — o QR também pede `syncFullHistory`, porque o histórico completo só é combinado no registro. Ver `../2026/11/semana-48/29112026_fix_historico_qr_baileys.md`
