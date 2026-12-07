@@ -496,6 +496,8 @@ class BaileysClient extends EventEmitter {
     this.numberIdCache = new Map()
     this.groupCache = new Map()
     this.historyRequests = new Map()
+    this.resyncAppStateCooldown = new Map()
+    this.historySyncCooldown = new Map()
     // Sincronização de histórico (messaging-history.set): fila assíncrona para não travar o socket,
     // último estado recebido e quem espera resposta ON_DEMAND de fetchMessageHistory.
     this.historyQueue = Promise.resolve()
@@ -596,6 +598,7 @@ class BaileysClient extends EventEmitter {
     const sock = b.makeWASocket(socketOptions)
     this.sock = sock
     this._guardStatusAckStreamError(sock)
+    this._wrapResyncAppState(sock)
     this._bindSocket(sock)
   }
 
@@ -620,6 +623,34 @@ class BaileysClient extends EventEmitter {
       }
       for (const fn of originals) fn.call(ws, node)
     })
+  }
+
+  // O Baileys chama resyncAppState([name], false) a cada server_sync ou missing key (tentativas locais por chamada),
+  // o que dispara notificação de sincronização no celular em loop. Cooldown de 6h por collection (isInitialSync segue normal).
+  _wrapResyncAppState (sock) {
+    if (typeof sock?.resyncAppState !== 'function') return
+    const original = sock.resyncAppState.bind(sock)
+    sock.resyncAppState = async (collections, isInitialSync) => {
+      if (isInitialSync) {
+        return original(collections, isInitialSync)
+      }
+      const list = Array.isArray(collections) ? collections : [collections].filter(Boolean)
+      if (!list.length) return original(collections, isInitialSync)
+      const cooldownMs = this._optMs('resyncAppStateCooldownMs', 6 * 60 * 60 * 1000)
+      const now = Date.now()
+      const allowed = []
+      for (const name of list) {
+        const last = this.resyncAppStateCooldown.get(name)
+        if (cooldownMs > 0 && last != null && (now - last) < cooldownMs) {
+          logger.info({ sessionId: this.sessionId, collection: name }, 'resyncAppState em cooldown; chamada ignorada')
+          continue
+        }
+        this.resyncAppStateCooldown.set(name, now)
+        allowed.push(name)
+      }
+      if (!allowed.length) return
+      return original(allowed, isInitialSync)
+    }
   }
 
   _bindSocket (sock) {
@@ -1601,15 +1632,25 @@ class BaileysClient extends EventEmitter {
     if (!oldest) {
       return { success: true, message: 'history_sync_waiting_initial' }
     }
+    const cooldownMs = this._optMs('historySyncCooldownMs', 30 * 60 * 1000)
+    const now = Date.now()
+    const lastSyncAt = this.historySyncCooldown.get(canonical)
+    if (cooldownMs > 0 && lastSyncAt != null && (now - lastSyncAt) < cooldownMs) {
+      logger.debug({ sessionId: this.sessionId, chatId: canonical, elapsedMs: now - lastSyncAt }, 'syncHistory em cooldown; fetchMessageHistory ignorado')
+      return { success: true, pending: false, reason: 'history_sync_cooldown', message: 'history_sync_cooldown' }
+    }
     const key = { remoteJid: oldest.key.remoteJid, id: oldest.key.id, fromMe: !!oldest.key.fromMe }
     if (oldest.key.participant) key.participant = oldest.key.participant
     this._rememberOnDemand(canonical)
     const timeoutMs = Number(options.timeoutMs ?? this.options.historyOnDemandTimeoutMs ?? 15000)
     const waiter = this._waitOnDemand(canonical, timeoutMs)
     let requestId
+    this.historySyncCooldown.set(canonical, now)
     try {
       requestId = await this.sock.fetchMessageHistory(count, key, toNumber(oldest.messageTimestamp))
     } catch (err) {
+      if (lastSyncAt != null) this.historySyncCooldown.set(canonical, lastSyncAt)
+      else this.historySyncCooldown.delete(canonical)
       waiter.resolve(null)
       throw err
     }

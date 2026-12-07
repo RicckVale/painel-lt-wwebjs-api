@@ -15,6 +15,7 @@ const mockSockets = []
 
 const mockMakeSocket = () => {
   const ev = new EventEmitter()
+  const rawResyncAppState = jest.fn(async () => { })
   const sock = {
     ev,
     // ws com um handler no lugar do CB:stream:error do Baileys: derruba o socket via end(), como o socket.js real.
@@ -38,7 +39,9 @@ const mockMakeSocket = () => {
     requestPairingCode: jest.fn(async () => 'ABCD1234'),
     logout: jest.fn(async () => { }),
     end: jest.fn(),
-    fetchMessageHistory: jest.fn(async () => 'req-1')
+    fetchMessageHistory: jest.fn(async () => 'req-1'),
+    resyncAppState: rawResyncAppState,
+    _rawResyncAppState: rawResyncAppState
   }
   return sock
 }
@@ -868,6 +871,7 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
   })
 
   it('POST /chat/syncHistory chama fetchMessageHistory com a chave mais antiga e devolve syncType, progress e isLatest', async () => {
+    sessions.get('sessao-h').historySyncCooldown?.clear()
     const sock = await socketOf('sessao-h')
     sock.fetchMessageHistory.mockImplementationOnce(async () => {
       setImmediate(() => sock.ev.emit('messaging-history.set', {
@@ -891,6 +895,7 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
   })
 
   it('POST /client/syncHistory segue o mesmo caminho (count padrão 50, nova chave mais antiga)', async () => {
+    sessions.get('sessao-h').historySyncCooldown?.clear()
     const sock = await socketOf('sessao-h')
     sock.fetchMessageHistory.mockImplementationOnce(async () => {
       setImmediate(() => sock.ev.emit('messaging-history.set', { chats: [], contacts: [], messages: [], syncType: 6, progress: 100, isLatest: true, peerDataRequestSessionId: 'pdo-2' }))
@@ -1031,6 +1036,7 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
   })
 
   it('ON_DEMAND que chega depois do timeout fica no store do mesmo grupo', async () => {
+    sessions.get('sessao-grp').historySyncCooldown?.clear()
     const sock = await socketOf('sessao-grp')
     const stamp = now()
     const group = '120363000000000099@g.us'
@@ -1132,5 +1138,112 @@ describe('Sincronização de histórico (messaging-history.set e fetchMessageHis
     await request(app).post('/client/setBackgroundSync/sessao-h').set(KEY).send({ flag: true }).expect(200)
     expect(client.getHistorySyncState().backgroundSync).toBe(true)
     expect(client.socketSyncFullHistory()).toBe(true)
+  })
+})
+
+describe('Cooldown de sincronização (resyncAppState e syncHistory)', () => {
+  it('resyncAppState(collection, false) bloqueia repetição por 6h, registra log e libera isInitialSync true', async () => {
+    const { logger } = require('../src/logger')
+    const infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => { })
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => { })
+    const nowSpy = jest.spyOn(Date, 'now')
+    let fakeNow = 1796670000000
+    nowSpy.mockImplementation(() => fakeNow)
+
+    try {
+      await request(app).get('/session/start/sessao-cd-app').set(KEY).expect(202)
+      const sock = await socketOf('sessao-cd-app')
+      sock.ev.emit('connection.update', { connection: 'open' })
+
+      // Primeira de cada collection passa
+      await sock.resyncAppState(['critical_unblock_low'], false)
+      expect(sock._rawResyncAppState).toHaveBeenCalledTimes(1)
+      expect(sock._rawResyncAppState).toHaveBeenLastCalledWith(['critical_unblock_low'], false)
+
+      await sock.resyncAppState(['regular_high'], false)
+      expect(sock._rawResyncAppState).toHaveBeenCalledTimes(2)
+      expect(sock._rawResyncAppState).toHaveBeenLastCalledWith(['regular_high'], false)
+
+      // Segunda da mesma collection dentro de 6h não chama a original e loga sessionId + collection
+      fakeNow += 10 * 60 * 1000
+      await sock.resyncAppState(['critical_unblock_low'], false)
+      expect(sock._rawResyncAppState).toHaveBeenCalledTimes(2)
+      const logged = [...infoSpy.mock.calls, ...warnSpy.mock.calls].some(
+        ([meta]) => meta && meta.sessionId === 'sessao-cd-app' && meta.collection === 'critical_unblock_low'
+      )
+      expect(logged).toBe(true)
+
+      // isInitialSync true segue normal
+      await sock.resyncAppState(['critical_unblock_low'], true)
+      expect(sock._rawResyncAppState).toHaveBeenCalledTimes(3)
+      expect(sock._rawResyncAppState).toHaveBeenLastCalledWith(['critical_unblock_low'], true)
+
+      // Passadas 6 horas, libera novamente
+      fakeNow += 6 * 60 * 60 * 1000
+      await sock.resyncAppState(['critical_unblock_low'], false)
+      expect(sock._rawResyncAppState).toHaveBeenCalledTimes(4)
+      expect(sock._rawResyncAppState).toHaveBeenLastCalledWith(['critical_unblock_low'], false)
+    } finally {
+      nowSpy.mockRestore()
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('syncHistory do mesmo chat dentro de 30 min não chama fetchMessageHistory e devolve history_sync_cooldown', async () => {
+    const nowSpy = jest.spyOn(Date, 'now')
+    let fakeNow = 1796670000000
+    nowSpy.mockImplementation(() => fakeNow)
+
+    try {
+      await request(app).get('/session/start/sessao-cd-hist').set(KEY).expect(202)
+      const sock = await socketOf('sessao-cd-hist')
+      sock.ev.emit('connection.update', { connection: 'open' })
+
+      const jidA = '5511977771111@s.whatsapp.net'
+      const chatA = '5511977771111@c.us'
+      const jidB = '5511977772222@s.whatsapp.net'
+      const chatB = '5511977772222@c.us'
+      const ts = Math.floor(fakeNow / 1000) - 600
+
+      sock.ev.emit('messaging-history.set', {
+        chats: [{ id: jidA }, { id: jidB }],
+        contacts: [],
+        messages: [
+          { key: { remoteJid: jidA, fromMe: false, id: 'CD-A1' }, messageTimestamp: ts, message: { conversation: 'oi A' } },
+          { key: { remoteJid: jidB, fromMe: false, id: 'CD-B1' }, messageTimestamp: ts, message: { conversation: 'oi B' } }
+        ],
+        syncType: 3,
+        isLatest: false
+      })
+      await sessions.get('sessao-cd-hist').historyQueue
+
+      sock.fetchMessageHistory.mockImplementation(async () => 'req-cd')
+
+      // Primeiro pedido do chat A chama fetchMessageHistory
+      const first = await request(app).post('/chat/syncHistory/sessao-cd-hist').set(KEY).send({ chatId: chatA, count: 20 })
+      expect(first.status).toBe(200)
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(1)
+
+      // Segundo pedido do chat A dentro de 30 min não chama fetchMessageHistory
+      fakeNow += 5 * 60 * 1000
+      const second = await request(app).post('/chat/syncHistory/sessao-cd-hist').set(KEY).send({ chatId: chatA, count: 20 })
+      expect(second.status).toBe(200)
+      expect(second.body).toMatchObject({ success: true, pending: false, reason: 'history_sync_cooldown' })
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(1)
+
+      // Chat B ainda não pediu, então passa normalmente
+      const otherChat = await request(app).post('/chat/syncHistory/sessao-cd-hist').set(KEY).send({ chatId: chatB, count: 20 })
+      expect(otherChat.status).toBe(200)
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(2)
+
+      // Passados 30 minutos desde o primeiro pedido de A, libera novamente
+      fakeNow += 25 * 60 * 1000
+      const afterCooldown = await request(app).post('/chat/syncHistory/sessao-cd-hist').set(KEY).send({ chatId: chatA, count: 20 })
+      expect(afterCooldown.status).toBe(200)
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(3)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })
