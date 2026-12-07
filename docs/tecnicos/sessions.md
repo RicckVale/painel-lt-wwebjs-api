@@ -79,8 +79,10 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 - `POST /chat/syncHistory` e `POST /client/syncHistory` (`controllers/historySync.js`) chamam `fetchMessageHistory(count|50, chave da mensagem de menor messageTimestamp, messageTimestamp)` e esperam a resposta ON_DEMAND por até 15 s. A chave tem `remoteJid`, `id`, `fromMe` e, em grupo, `participant` quando existe. O waiter casa `@g.us`, `@lid` e `@s.whatsapp.net` do mesmo usuário. Resposta que chega depois do timeout entra no store desse chat. As respostas possíveis:
   - sucesso: `{ success, syncType, progress, isLatest }`
   - pedido aceito e resposta ainda não chegou: `{ success: true, syncType: 'ON_DEMAND', pending: true }`
+  - chat em cooldown (já chamou `fetchMessageHistory` há menos de 30 min): `{ success: true, pending: false, reason: 'history_sync_cooldown' }`
   - sem mensagem guardada: `history_sync_waiting_initial`
   - desconectado: 422 `history_sync_not_connected`
+- **`resyncAppState` com cooldown:** após `makeWASocket`, `sock.resyncAppState` é embrulhado em `_wrapResyncAppState`. Chamadas com `isInitialSync: true` seguem normais (connect); chamadas com `false` para uma collection já pedida há menos de 6 horas apenas logam `sessionId` e `collection`, sem chamar a original.
 - `POST /client/setBackgroundSync/:sessionId { flag }` **existe e não é 501**. Ele só liga (`true`) ou desliga (`false`) o `syncFullHistory` das próximas conexões da sessão pareada, sem apagar o store. O padrão é ligado (`BAILEYS_SYNC_FULL_HISTORY`). O perfil é sempre Chrome.
 - `fetchMessages`, se o store do chat tem menos mensagens que o `limit`, espera o `fetchMessageHistory` até `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS` (15 s) e só então responde. Isso não depende de `syncFullHistory`. Sem mensagem antiga para usar de chave, devolve o que já tem, sem 500. `getProfilePicUrl` aceita `@c.us`, `@s.whatsapp.net` e `@lid`.
 
@@ -129,6 +131,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 07/12/2026 — cooldown de 6 h por collection em `resyncAppState(..., false)` e de 30 min por chat em `syncHistory` (`fetchMessageHistory`) para evitar notificações repetidas de sincronização no celular. Ver `../2026/12/semana-49/07122026_fix_cooldown_sync_baileys.md`
 - 06/12/2026 — `markOnlineOnConnect: true` no `_connect` para enviar presença `available` no `open` e receber mensagens/histórico na API além da notificação no celular. Ver `../2026/12/semana-49/06122026_fix_mark_online_on_connect_baileys.md`
 - 06/12/2026 — `stream:error` cujo único filho é `ack` (`class=status` ou `type=media`, sem `code`) só é logado e não derruba a sessão: o `ws` troca o listener `CB:stream:error` do Baileys por um nosso, e os demais stream:error seguem os handlers originais. Ver `../2026/12/semana-49/06122026_fix_stream_error_ack_baileys.md`
 - 06/12/2026 — o `notify` seguinte a um stub sem conteúdo passa a emitir o webhook `message` uma vez. O log `timed out waiting for message` é timeout de IQ, não o nó ao vivo. Ver `../2026/12/semana-49/06122026_fix_mensagem_ao_vivo_baileys.md`
