@@ -21,7 +21,9 @@ const mockMakeSocket = () => {
     // ws com um handler no lugar do CB:stream:error do Baileys: derruba o socket via end(), como o socket.js real.
     ws: (() => {
       const ws = new EventEmitter()
+      ws.isOpen = true
       ws.on('CB:stream:error', (node) => { sock.end(Object.assign(new Error('Stream Errored'), { output: { statusCode: +(node.attrs?.code || 500) } })) })
+      ws.on('CB:xmlstreamend', () => { sock.end(Object.assign(new Error('Connection Terminated by Server'), { output: { statusCode: 428 } })) })
       return ws
     })(),
     user: { id: '5511900000000:7@s.whatsapp.net', name: 'Loja Teste' },
@@ -802,6 +804,36 @@ describe('stream:error de ack de status', () => {
     const { client, sock } = await startOpen('direto-ack-reconecta')
     sock.end.mockImplementation((err) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: err } }))
     sock.ws.emit('CB:stream:error', streamError({ code: '500' }, [{ tag: 'xml-not-well-formed', attrs: {} }]))
+    expect(client.reconnectTimer).not.toBeNull()
+  })
+
+  it('ack class=status seguido de CB:xmlstreamend com ws aberto não chama end() e mantém CONNECTED', async () => {
+    const { client, sock } = await startOpen('direto-ack-xmlstreamend-aberto')
+    sock.ws.isOpen = true
+    sock.ws.emit('CB:stream:error', streamError({}, [{ tag: 'ack', attrs: { class: 'status', type: 'text' } }]))
+    sock.ws.emit('CB:xmlstreamend', { tag: 'xmlstreamend', attrs: {} })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(sock.end).not.toHaveBeenCalled()
+    expect(client.reconnectTimer).toBeNull()
+    expect(client.getStateSync()).toBe('CONNECTED')
+  })
+
+  it('CB:xmlstreamend após ack com ws fechado chama end()', async () => {
+    const { client, sock } = await startOpen('direto-ack-xmlstreamend-fechado')
+    sock.end.mockImplementation((err) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: err } }))
+    sock.ws.emit('CB:stream:error', streamError({}, [{ tag: 'ack', attrs: { class: 'status', type: 'text' } }]))
+    sock.ws.isOpen = false
+    sock.ws.emit('CB:xmlstreamend', { tag: 'xmlstreamend', attrs: {} })
+    expect(sock.end).toHaveBeenCalledTimes(1)
+    expect(client.reconnectTimer).not.toBeNull()
+  })
+
+  it('CB:xmlstreamend sem ack anterior (ou fora da janela de 1s) chama end()', async () => {
+    const { client, sock } = await startOpen('direto-xmlstreamend-sem-ack')
+    sock.end.mockImplementation((err) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: err } }))
+    sock.ws.isOpen = true
+    sock.ws.emit('CB:xmlstreamend', { tag: 'xmlstreamend', attrs: {} })
+    expect(sock.end).toHaveBeenCalledTimes(1)
     expect(client.reconnectTimer).not.toBeNull()
   })
 })

@@ -621,10 +621,14 @@ class BaileysClient extends EventEmitter {
     const ws = sock?.ws
     if (!ws || typeof ws.listeners !== 'function' || typeof ws.removeAllListeners !== 'function') return
     const originals = ws.listeners('CB:stream:error')
+    const xmlStreamEndOriginals = ws.listeners('CB:xmlstreamend')
+    let ignoreXmlStreamEndUntil = 0
+
     ws.removeAllListeners('CB:stream:error')
     ws.on('CB:stream:error', (node) => {
       if (isStatusAckStreamError(node)) {
         const [child] = node.content
+        ignoreXmlStreamEndUntil = Date.now() + 1000
         logger.warn({
           sessionId: this.sessionId,
           ackClass: child.attrs.class || null,
@@ -632,7 +636,21 @@ class BaileysClient extends EventEmitter {
         }, 'stream:error de ack ignorado; a sessão Baileys segue conectada')
         return
       }
+      ignoreXmlStreamEndUntil = 0
       for (const fn of originals) fn.call(ws, node)
+    })
+
+    ws.removeAllListeners('CB:xmlstreamend')
+    ws.on('CB:xmlstreamend', (node) => {
+      if (Date.now() <= ignoreXmlStreamEndUntil && ws.isOpen !== false) {
+        ignoreXmlStreamEndUntil = 0
+        logger.warn({
+          sessionId: this.sessionId
+        }, 'CB:xmlstreamend após ack de status ignorado; a sessão Baileys segue conectada')
+        return
+      }
+      ignoreXmlStreamEndUntil = 0
+      for (const fn of xmlStreamEndOriginals) fn.call(ws, node)
     })
   }
 
