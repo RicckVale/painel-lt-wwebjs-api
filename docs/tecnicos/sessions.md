@@ -133,6 +133,8 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 09/12/2026 — `open` no Baileys aguarda `creds.me.name` (via `creds.update` ou retry curto de 2 s até 30 s) para enviar `sendPresenceUpdate('available')` uma vez por socket antes de liberar o fallback `offline_batch`. Ver `../2026/12/semana-50/09122026_fix_presenca_inicial_me_name_baileys.md`
+
 - 08/12/2026 — `syncHistory` passa a aceitar `latest: true` (id novo e timestamp atual em segundos, com cooldown próprio de 30 min) para puxar a página mais recente do celular antes do `fetchMessages`. Ver `../2026/12/semana-49/08122026_fix_pagina_recente_baileys.md`
 - 08/12/2026 — `_bindSocket` emite `{ isOnline: true }` para recibo ativo e arma fallback de 5 s no `open` para enviar `ib/offline_batch` (`count: 100`) se `CB:ib,,offline_preview` não chegar. Ver `../2026/12/semana-49/08122026_fix_lote_offline_baileys.md`
 - 08/12/2026 — watchdog reenvia `sendPresenceUpdate('available')` a cada ping `w:p` bem-sucedido para evitar que o WhatsApp pare de entregar mensagens ao companheiro quando a presença expira. Ver `../2026/12/semana-49/08122026_fix_presenca_baileys.md`
