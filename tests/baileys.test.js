@@ -1333,6 +1333,7 @@ describe('Lote offline e recibo ativo (offline_batch e isOnline)', () => {
     const { logger } = require('../src/logger')
     const warn = jest.spyOn(logger, 'warn')
     const { client, sock } = await startDirect('direto-offline-sem-preview')
+    client.authState.creds.me = { id: '5511900000000:9@s.whatsapp.net', name: 'Loja Teste' }
     sock.sendNode = jest.fn(async () => { throw new Error('sendNode failed') })
     sock.ev.emit('connection.update', { connection: 'open' })
 
@@ -1353,13 +1354,73 @@ describe('Lote offline e recibo ativo (offline_batch e isOnline)', () => {
   })
 
   it('se ws emitir CB:ib,,offline_preview antes do timer, sendNode não é chamado', async () => {
-    const { sock } = await startDirect('direto-offline-com-preview')
+    const { client, sock } = await startDirect('direto-offline-com-preview')
+    client.authState.creds.me = { id: '5511900000000:9@s.whatsapp.net', name: 'Loja Teste' }
     sock.sendNode = jest.fn(async () => { })
     sock.ev.emit('connection.update', { connection: 'open' })
     sock.ws.emit('CB:ib,,offline_preview', { tag: 'ib', attrs: {}, content: [{ tag: 'offline_preview', attrs: {} }] })
 
     await new Promise((resolve) => setTimeout(resolve, 90))
     expect(sock.sendNode).not.toHaveBeenCalled()
+  })
+
+  it('sem me.name no open, não chama presença nem dispara offline_batch', async () => {
+    const { client, sock } = await startDirect('direto-sem-nome-nao-manda-offline', {
+      presenceRetryIntervalMs: 30,
+      presenceRetryTimeoutMs: 100
+    })
+    sock.sendNode = jest.fn(async () => { })
+    sock.ev.emit('connection.update', { connection: 'open' })
+
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled()
+    expect(sock.sendNode).not.toHaveBeenCalled()
+    expect(client.getStateSync()).toBe('CONNECTED')
+  })
+
+  it('quando creds.update traz me.name após open, envia presença available uma vez e só então dispara offline_batch', async () => {
+    const { client, sock } = await startDirect('direto-nome-por-creds-update', {
+      presenceRetryIntervalMs: 500,
+      presenceRetryTimeoutMs: 2000
+    })
+    const order = []
+    sock.sendPresenceUpdate = jest.fn(async (type) => { order.push(`presence:${type}`) })
+    sock.sendNode = jest.fn(async (node) => { order.push(`node:${node?.content?.[0]?.tag}`) })
+
+    sock.ev.emit('connection.update', { connection: 'open' })
+    const inboundBefore = client.lastInboundAt
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled()
+    expect(sock.sendNode).not.toHaveBeenCalled()
+
+    sock.ev.emit('creds.update', { me: { id: '5511900000000:9@s.whatsapp.net', name: 'Loja Teste' } })
+    await waitFor(() => sock.sendNode.mock.calls.length >= 1)
+
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(1)
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('available')
+    expect(sock.sendNode).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['presence:available', 'node:offline_batch'])
+    expect(client.lastInboundAt).toBe(inboundBefore)
+  })
+
+  it('quando me.name aparece no retry curto sem creds.update, envia presença uma vez e dispara offline_batch se preview não veio', async () => {
+    const { client, sock } = await startDirect('direto-nome-por-retry', {
+      presenceRetryIntervalMs: 25,
+      presenceRetryTimeoutMs: 500
+    })
+    sock.sendNode = jest.fn(async () => { })
+
+    sock.ev.emit('connection.update', { connection: 'open' })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled()
+    expect(sock.sendNode).not.toHaveBeenCalled()
+
+    client.authState.creds.me = { id: '5511900000000:9@s.whatsapp.net', name: 'Loja Retry' }
+    await waitFor(() => sock.sendNode.mock.calls.length >= 1)
+
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(1)
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('available')
+    expect(sock.sendNode).toHaveBeenCalledTimes(1)
   })
 })
 

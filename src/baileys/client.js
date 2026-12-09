@@ -487,6 +487,9 @@ class BaileysClient extends EventEmitter {
     this.droppingSocket = false
     this.offlineBatchTimer = null
     this.offlinePreviewReceived = false
+    this.presenceSentForSock = false
+    this.presenceSendingPromise = null
+    this.presenceRetryTimer = null
     // Relógio de silêncio de mensagem: começa no connection open. Ping ok não zera.
     this.lastInboundAt = null
     this.lastInboundEvent = null
@@ -565,7 +568,10 @@ class BaileysClient extends EventEmitter {
     if (this.destroyed) return
     this._stopWatchdog()
     this._clearOfflineBatchTimer()
+    this._clearPresenceRetryTimer()
     this.offlinePreviewReceived = false
+    this.presenceSentForSock = false
+    this.presenceSendingPromise = null
     const b = this.baileys
     const blogger = this._baileysLogger()
     const keys = typeof b.makeCacheableSignalKeyStore === 'function'
@@ -685,7 +691,16 @@ class BaileysClient extends EventEmitter {
     ev.on('creds.update', guard('creds.update', (update) => {
       // QR lido: o Baileys grava creds.me e em seguida o servidor pede restart (515).
       if (update?.me?.id && !this.connectedOnce) this.justPaired = true
-      return this.saveCreds()
+      if (update?.me) {
+        this.authState = this.authState || {}
+        this.authState.creds = this.authState.creds || {}
+        this.authState.creds.me = { ...(this.authState.creds.me || {}), ...update.me }
+      }
+      const saved = this.saveCreds()
+      if (this.state === 'CONNECTED' && !this.presenceSentForSock && this._hasMeName()) {
+        void this._ensureInitialPresenceAndOfflineBatch(sock)
+      }
+      return saved
     }))
     ev.on('connection.update', guard('connection.update', (u) => this._onConnectionUpdate(u)))
     ev.on('messaging-history.set', guard('messaging-history.set', (h) => this._onHistory(h)))
@@ -748,7 +763,11 @@ class BaileysClient extends EventEmitter {
       this._noteInbound('connection.open')
       this._enableTcpKeepAlive(this.sock)
       this._startWatchdog(this.sock)
-      this._scheduleOfflineBatchFallback(this.sock)
+      if (this._hasMeName()) {
+        void this._ensureInitialPresenceAndOfflineBatch(this.sock)
+      } else {
+        this._startPresenceNameRetry(this.sock)
+      }
       this.emit('authenticated')
       this.emit('ready')
       return
@@ -756,6 +775,7 @@ class BaileysClient extends EventEmitter {
     if (connection === 'close') {
       this._stopWatchdog()
       this._clearOfflineBatchTimer()
+      this._clearPresenceRetryTimer()
       this._onClose(lastDisconnect)
     }
   }
@@ -803,6 +823,70 @@ class BaileysClient extends EventEmitter {
     this.probeFailures = 0
   }
 
+  _hasMeName () {
+    return Boolean(String(this.authState?.creds?.me?.name || '').trim())
+  }
+
+  _clearPresenceRetryTimer () {
+    if (this.presenceRetryTimer) clearInterval(this.presenceRetryTimer)
+    this.presenceRetryTimer = null
+  }
+
+  _startPresenceNameRetry (sock) {
+    this._clearPresenceRetryTimer()
+    if (!sock || this.sock !== sock || this.presenceSentForSock) return
+    const intervalMs = Math.max(10, this._optMs('presenceRetryIntervalMs', 2000))
+    const timeoutMs = Math.max(intervalMs, this._optMs('presenceRetryTimeoutMs', 30000))
+    const deadline = Date.now() + timeoutMs
+    this.presenceRetryTimer = setInterval(() => {
+      if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED' || this.presenceSentForSock) {
+        this._clearPresenceRetryTimer()
+        return
+      }
+      if (this._hasMeName()) {
+        this._clearPresenceRetryTimer()
+        void this._ensureInitialPresenceAndOfflineBatch(sock)
+        return
+      }
+      if (Date.now() >= deadline) {
+        this._clearPresenceRetryTimer()
+      }
+    }, intervalMs)
+    if (typeof this.presenceRetryTimer.unref === 'function') this.presenceRetryTimer.unref()
+  }
+
+  async _ensureInitialPresenceAndOfflineBatch (sock) {
+    if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED' || !this._hasMeName()) return false
+    if (this.presenceSentForSock) return true
+    if (this.presenceSendingPromise) return this.presenceSendingPromise
+
+    this._clearPresenceRetryTimer()
+    const sendPromise = (async () => {
+      if (typeof sock.sendPresenceUpdate === 'function') {
+        try {
+          await Promise.resolve(sock.sendPresenceUpdate('available'))
+        } catch (err) {
+          logger.warn({
+            sessionId: this.sessionId,
+            err: String(err?.message || err || '').slice(0, 200)
+          }, 'Falha ao enviar presença available inicial no Baileys')
+          return false
+        }
+      }
+      if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED') return false
+      this.presenceSentForSock = true
+      this._scheduleOfflineBatchFallback(sock)
+      return true
+    })().finally(() => {
+      if (this.presenceSendingPromise === sendPromise) {
+        this.presenceSendingPromise = null
+      }
+    })
+
+    this.presenceSendingPromise = sendPromise
+    return sendPromise
+  }
+
   _clearOfflineBatchTimer () {
     if (this.offlineBatchTimer) clearTimeout(this.offlineBatchTimer)
     this.offlineBatchTimer = null
@@ -810,11 +894,11 @@ class BaileysClient extends EventEmitter {
 
   _scheduleOfflineBatchFallback (sock) {
     this._clearOfflineBatchTimer()
-    if (this.offlinePreviewReceived || !sock || this.sock !== sock) return
+    if (!this.presenceSentForSock || this.offlinePreviewReceived || !sock || this.sock !== sock) return
     const delayMs = this._optMs('offlineBatchFallbackMs', 5000)
     this.offlineBatchTimer = setTimeout(async () => {
       this.offlineBatchTimer = null
-      if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED' || this.offlinePreviewReceived) return
+      if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED' || !this.presenceSentForSock || this.offlinePreviewReceived) return
       if (typeof sock.sendNode !== 'function') return
       logger.warn({ sessionId: this.sessionId }, 'CB:ib,,offline_preview não chegou após open; enviando offline_batch manualmente')
       try {
@@ -933,6 +1017,7 @@ class BaileysClient extends EventEmitter {
 
   _onClose (lastDisconnect) {
     this._clearOfflineBatchTimer()
+    this._clearPresenceRetryTimer()
     const err = lastDisconnect?.error
     const code = err?.output?.statusCode ?? err?.statusCode ?? null
     if (this.destroyed) return
@@ -1015,6 +1100,7 @@ class BaileysClient extends EventEmitter {
     this.destroyed = true
     this._stopWatchdog()
     this._clearOfflineBatchTimer()
+    this._clearPresenceRetryTimer()
     if (this.historyReadyTimer) clearTimeout(this.historyReadyTimer)
     this.historyReadyTimer = null
     if (this.reconnectTimer) {
