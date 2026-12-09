@@ -1362,3 +1362,103 @@ describe('Lote offline e recibo ativo (offline_batch e isOnline)', () => {
     expect(sock.sendNode).not.toHaveBeenCalled()
   })
 })
+
+describe('syncHistory com latest: true (página recente)', () => {
+  it('com latest true pede fetchMessageHistory perto de agora com id novo, sem usar a âncora antiga e com cooldown separado', async () => {
+    const nowSpy = jest.spyOn(Date, 'now')
+    let fakeNow = 1796800000000
+    nowSpy.mockImplementation(() => fakeNow)
+
+    try {
+      await request(app).get('/session/start/sessao-latest').set(KEY).expect(202)
+      const sock = await socketOf('sessao-latest')
+      sock.ev.emit('connection.update', { connection: 'open' })
+
+      const jid = '5511966665555@s.whatsapp.net'
+      const chat = '5511966665555@c.us'
+      const oldTs = Math.floor(fakeNow / 1000) - 86400
+
+      // Sem nenhuma mensagem no store ainda: com latest true NÃO devolve history_sync_waiting_initial
+      sock.fetchMessageHistory.mockImplementationOnce(async () => {
+        setImmediate(() => sock.ev.emit('messaging-history.set', {
+          chats: [],
+          contacts: [],
+          messages: [{ key: { remoteJid: jid, fromMe: false, id: 'LAT-1' }, messageTimestamp: Math.floor(fakeNow / 1000) - 60, message: { conversation: 'oi recente' } }],
+          syncType: 6,
+          progress: 100,
+          isLatest: true,
+          peerDataRequestSessionId: 'lat-empty'
+        }))
+        return 'lat-empty'
+      })
+      const emptyLatest = await request(app).post('/chat/syncHistory/sessao-latest').set(KEY).send({ chatId: '5511966664444@c.us', count: 25, latest: true })
+      expect(emptyLatest.status).toBe(200)
+      expect(emptyLatest.body.message).not.toBe('history_sync_waiting_initial')
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(1)
+      expect(sock.fetchMessageHistory).toHaveBeenLastCalledWith(
+        25,
+        { remoteJid: '5511966664444@s.whatsapp.net', fromMe: false, id: expect.any(String) },
+        Math.floor(fakeNow / 1000)
+      )
+
+      // Coloca mensagem antiga no store para o chat principal
+      sock.ev.emit('messaging-history.set', {
+        chats: [{ id: jid }],
+        contacts: [],
+        messages: [{ key: { remoteJid: jid, fromMe: false, id: 'OLD-ANCHOR' }, messageTimestamp: oldTs, message: { conversation: 'velha' } }],
+        syncType: 3,
+        isLatest: false
+      })
+      await sessions.get('sessao-latest').historyQueue
+
+      sock.fetchMessageHistory.mockImplementationOnce(async () => {
+        setImmediate(() => sock.ev.emit('messaging-history.set', {
+          chats: [],
+          contacts: [],
+          messages: [{ key: { remoteJid: jid, fromMe: false, id: 'NEW-2242' }, messageTimestamp: Math.floor(fakeNow / 1000) - 30, message: { conversation: 'so tomar meu banho' } }],
+          syncType: 6,
+          progress: 100,
+          isLatest: true,
+          peerDataRequestSessionId: 'lat-1'
+        }))
+        return 'lat-1'
+      })
+
+      const res = await request(app).post('/chat/syncHistory/sessao-latest').set(KEY).send({ chatId: chat, count: 30, latest: true })
+      expect(res.status).toBe(200)
+      expect(res.body).toMatchObject({ success: true, syncType: 'ON_DEMAND', received: 1, count: 30 })
+      const [, keyArg, tsArg] = sock.fetchMessageHistory.mock.calls[1]
+      expect(keyArg).toMatchObject({ remoteJid: jid, fromMe: false })
+      expect(keyArg.id).toBeTruthy()
+      expect(keyArg.id).not.toBe('OLD-ANCHOR')
+      expect(tsArg).toBe(Math.floor(fakeNow / 1000))
+
+      // Cooldown próprio do latest bloqueia segunda chamada latest em 5 min
+      fakeNow += 5 * 60 * 1000
+      const resCd = await request(app).post('/chat/syncHistory/sessao-latest').set(KEY).send({ chatId: chat, count: 30, latest: true })
+      expect(resCd.status).toBe(200)
+      expect(resCd.body).toMatchObject({ success: true, pending: false, reason: 'history_sync_cooldown' })
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(2)
+
+      // Mas o pedido SEM latest (histórico antigo) NÃO foi bloqueado pelo cooldown do latest
+      sock.fetchMessageHistory.mockImplementationOnce(async () => {
+        setImmediate(() => sock.ev.emit('messaging-history.set', {
+          chats: [],
+          contacts: [],
+          messages: [],
+          syncType: 6,
+          progress: 100,
+          isLatest: true,
+          peerDataRequestSessionId: 'old-1'
+        }))
+        return 'old-1'
+      })
+      const resOld = await request(app).post('/chat/syncHistory/sessao-latest').set(KEY).send({ chatId: chat, count: 20 })
+      expect(resOld.status).toBe(200)
+      expect(sock.fetchMessageHistory).toHaveBeenCalledTimes(3)
+      expect(sock.fetchMessageHistory).toHaveBeenLastCalledWith(20, { remoteJid: jid, fromMe: false, id: 'OLD-ANCHOR' }, oldTs)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+})

@@ -7,7 +7,7 @@ const { logger } = require('../logger')
 const syncHistoryHandler = async (req, res) => {
   const sessionId = req.params.sessionId
   try {
-    const { chatId, count } = req.body || {}
+    const { chatId, count, latest } = req.body || {}
     const client = sessions.get(sessionId)
     if (!client) {
       return sendErrorResponse(res, 404, 'session_not_found')
@@ -18,7 +18,7 @@ const syncHistoryHandler = async (req, res) => {
     if (!chatId || typeof chatId !== 'string') {
       return sendErrorResponse(res, 400, 'chatId is required')
     }
-    const result = await client.syncHistory(chatId, { count })
+    const result = await client.syncHistory(chatId, { count, latest: latest === true })
     return res.json(result)
   } catch (error) {
     if (error?.statusCode === 422) {

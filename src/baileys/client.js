@@ -500,6 +500,7 @@ class BaileysClient extends EventEmitter {
     this.historyRequests = new Map()
     this.resyncAppStateCooldown = new Map()
     this.historySyncCooldown = new Map()
+    this.historyLatestCooldown = new Map()
     // Sincronização de histórico (messaging-history.set): fila assíncrona para não travar o socket,
     // último estado recebido e quem espera resposta ON_DEMAND de fetchMessageHistory.
     this.historyQueue = Promise.resolve()
@@ -1677,34 +1678,56 @@ class BaileysClient extends EventEmitter {
       throw new HistorySyncError('history_sync_not_connected', 422)
     }
     const count = Number(options.count) > 0 ? Math.floor(Number(options.count)) : 50
-    const canonical = this.store.canonicalChatId(toBaileysJid(chatId))
-    const withKey = this.store.listMessages(canonical).filter((m) => m?.key?.id && m.key.remoteJid)
+    const jid = toBaileysJid(chatId)
+    const canonical = this.store.canonicalChatId(jid)
+    const latest = options.latest === true
+    const cooldownMap = latest ? this.historyLatestCooldown : this.historySyncCooldown
+
     let oldest = null
-    for (const message of withKey) {
-      if (!oldest || toNumber(message.messageTimestamp) < toNumber(oldest.messageTimestamp)) oldest = message
+    if (!latest) {
+      const withKey = this.store.listMessages(canonical).filter((m) => m?.key?.id && m.key.remoteJid)
+      for (const message of withKey) {
+        if (!oldest || toNumber(message.messageTimestamp) < toNumber(oldest.messageTimestamp)) oldest = message
+      }
+      if (!oldest) {
+        return { success: true, message: 'history_sync_waiting_initial' }
+      }
     }
-    if (!oldest) {
-      return { success: true, message: 'history_sync_waiting_initial' }
-    }
+
     const cooldownMs = this._optMs('historySyncCooldownMs', 30 * 60 * 1000)
     const now = Date.now()
-    const lastSyncAt = this.historySyncCooldown.get(canonical)
+    const lastSyncAt = cooldownMap.get(canonical)
     if (cooldownMs > 0 && lastSyncAt != null && (now - lastSyncAt) < cooldownMs) {
-      logger.debug({ sessionId: this.sessionId, chatId: canonical, elapsedMs: now - lastSyncAt }, 'syncHistory em cooldown; fetchMessageHistory ignorado')
+      logger.debug({ sessionId: this.sessionId, chatId: canonical, elapsedMs: now - lastSyncAt, latest }, 'syncHistory em cooldown; fetchMessageHistory ignorado')
       return { success: true, pending: false, reason: 'history_sync_cooldown', message: 'history_sync_cooldown' }
     }
-    const key = { remoteJid: oldest.key.remoteJid, id: oldest.key.id, fromMe: !!oldest.key.fromMe }
-    if (oldest.key.participant) key.participant = oldest.key.participant
+
+    let key
+    let timestamp
+    if (latest) {
+      const existingIds = new Set(this.store.listMessages(canonical).map((m) => m?.key?.id).filter(Boolean))
+      let anchorId
+      do {
+        anchorId = `FLOUME_LATEST_${now}_${Math.random().toString(36).slice(2, 8)}`
+      } while (existingIds.has(anchorId))
+      key = { remoteJid: jid, fromMe: false, id: anchorId }
+      timestamp = Math.floor(now / 1000)
+    } else {
+      key = { remoteJid: oldest.key.remoteJid, id: oldest.key.id, fromMe: !!oldest.key.fromMe }
+      if (oldest.key.participant) key.participant = oldest.key.participant
+      timestamp = toNumber(oldest.messageTimestamp)
+    }
+
     this._rememberOnDemand(canonical)
     const timeoutMs = Number(options.timeoutMs ?? this.options.historyOnDemandTimeoutMs ?? 15000)
     const waiter = this._waitOnDemand(canonical, timeoutMs)
     let requestId
-    this.historySyncCooldown.set(canonical, now)
+    cooldownMap.set(canonical, now)
     try {
-      requestId = await this.sock.fetchMessageHistory(count, key, toNumber(oldest.messageTimestamp))
+      requestId = await this.sock.fetchMessageHistory(count, key, timestamp)
     } catch (err) {
-      if (lastSyncAt != null) this.historySyncCooldown.set(canonical, lastSyncAt)
-      else this.historySyncCooldown.delete(canonical)
+      if (lastSyncAt != null) cooldownMap.set(canonical, lastSyncAt)
+      else cooldownMap.delete(canonical)
       waiter.resolve(null)
       throw err
     }
