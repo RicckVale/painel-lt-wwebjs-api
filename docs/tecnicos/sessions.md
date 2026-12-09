@@ -60,6 +60,7 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 
 - **Perfil sempre Chrome.** Todo socket sobe com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER. O ramo que trocava para `Desktop` foi removido em 29/11.
 - **`markOnlineOnConnect: true` (desde 06/12):** todo socket envia presença `available` no `open`; com `false` (`unavailable`), o WhatsApp deixa a notificação apenas no celular e o companion não recebe `messages.upsert` nem o histórico.
+- **Recibo ativo e lote offline (`isOnline` e `offline_batch`, desde 08/12):** `_bindSocket` emite `connection.update { isOnline: true }` para `sendActiveReceipts` nascer ativo (sem zerar `lastInboundAt`), e escuta `CB:ib,,offline_preview` no `ws`. No `open`, se o preview não chegar em 5 s, o client envia `{ tag: 'ib', content: [{ tag: 'offline_batch', attrs: { count: '100' } }] }` uma vez via `sendNode` (se o preview já tiver chegado, não envia). O timer é cancelado no `close` e no `destroy`.
 - **`syncFullHistory` (desde 29/11, à noite):** o socket do QR também pede `true` por padrão. O `requireFullSync` só entra no registro (`generateRegistrationNode`); o login depois do 515 não reenvia a flag. Com `false` no QR, o celular manda só a ponta (cerca de 15 mensagens nos chats ativos e 1 nos demais) e marca `accountSyncCounter`. `BAILEYS_SYNC_FULL_HISTORY=false` desliga no QR e na sessão já pareada.
 - `shouldSyncHistoryMessage: () => true`: INITIAL_BOOTSTRAP, RECENT, ON_DEMAND e demais tipos são processados e trazem também o mapa LID → telefone.
 - A regra fica em `client.socketSyncFullHistory()`: devolve `backgroundSync` em todo socket, pareado ou não. O valor vem de `BAILEYS_SYNC_FULL_HISTORY` (padrão `true`) ou de `setBackgroundSync`. O perfil continua Chrome, então `webSubPlatform` segue WEB_BROWSER.
@@ -132,6 +133,7 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 08/12/2026 — `_bindSocket` emite `{ isOnline: true }` para recibo ativo e arma fallback de 5 s no `open` para enviar `ib/offline_batch` (`count: 100`) se `CB:ib,,offline_preview` não chegar. Ver `../2026/12/semana-49/08122026_fix_lote_offline_baileys.md`
 - 08/12/2026 — watchdog reenvia `sendPresenceUpdate('available')` a cada ping `w:p` bem-sucedido para evitar que o WhatsApp pare de entregar mensagens ao companheiro quando a presença expira. Ver `../2026/12/semana-49/08122026_fix_presenca_baileys.md`
 - 07/12/2026 — cooldown de 6 h por collection em `resyncAppState(..., false)` e de 30 min por chat em `syncHistory` (`fetchMessageHistory`) para evitar notificações repetidas de sincronização no celular. Ver `../2026/12/semana-49/07122026_fix_cooldown_sync_baileys.md`
 - 06/12/2026 — `markOnlineOnConnect: true` no `_connect` para enviar presença `available` no `open` e receber mensagens/histórico na API além da notificação no celular. Ver `../2026/12/semana-49/06122026_fix_mark_online_on_connect_baileys.md`
