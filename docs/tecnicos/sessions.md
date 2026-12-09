@@ -133,6 +133,8 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 09/12/2026 — `_guardStatusAckStreamError` passa a ignorar `CB:xmlstreamend` numa janela de 1 s após `stream:error` de ack inofensivo quando `ws.isOpen !== false`, evitando quedas `428` a cada ~50 min; com `ws` fechado ou fora da janela, segue para `end()`. Ver `../2026/12/semana-50/09122026_fix_xmlstreamend_apos_ack_status_baileys.md`
+
 - 09/12/2026 — `open` no Baileys aguarda `creds.me.name` (via `creds.update` ou retry curto de 2 s até 30 s) para enviar `sendPresenceUpdate('available')` uma vez por socket antes de liberar o fallback `offline_batch`. Ver `../2026/12/semana-50/09122026_fix_presenca_inicial_me_name_baileys.md`
 
 - 08/12/2026 — `syncHistory` passa a aceitar `latest: true` (id novo e timestamp atual em segundos, com cooldown próprio de 30 min) para puxar a página mais recente do celular antes do `fetchMessages`. Ver `../2026/12/semana-49/08122026_fix_pagina_recente_baileys.md`
