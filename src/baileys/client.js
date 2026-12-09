@@ -814,6 +814,16 @@ class BaileysClient extends EventEmitter {
     if (!failure) {
       // Ping ok não zera o relógio de mensagem: foi isso que mascarou dias sem inbound.
       this.probeFailures = 0
+      if (typeof sock.sendPresenceUpdate === 'function') {
+        try {
+          await withTimeout(Promise.resolve(sock.sendPresenceUpdate('available')), timeoutMs, 'presence')
+        } catch (err) {
+          logger.warn({
+            sessionId: this.sessionId,
+            err: String(err?.message || err || '').slice(0, 200)
+          }, 'Falha ao renovar presença available no watchdog Baileys')
+        }
+      }
       return
     }
     this.probeFailures++

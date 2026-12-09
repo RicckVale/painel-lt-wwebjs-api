@@ -715,6 +715,43 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
     await new Promise((resolve) => setTimeout(resolve, 80))
     expect(query.mock.calls.length).toBe(calls)
   })
+
+  it('ping ok renova presença available sem jid; falha na presença só loga warn e ping com erro não manda presença', async () => {
+    const { logger } = require('../src/logger')
+    const warn = jest.spyOn(logger, 'warn')
+    const query = jest.fn()
+      .mockRejectedValueOnce(new Error('ping timed out'))
+      .mockResolvedValue({ tag: 'iq', attrs: { type: 'result' } })
+    const { client, sock } = await startOpen('direto-presenca-ok', query, { probeIntervalMs: 20, inboundSilenceMs: 3600000 })
+    const initialInboundAt = client.lastInboundAt
+    const initialInboundEvent = client.lastInboundEvent
+
+    // Primeiro ping falha: não deve mandar presença
+    await waitFor(() => query.mock.calls.length >= 1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled()
+
+    // Segundo ping dá certo: deve chamar sendPresenceUpdate('available') sem jid
+    await waitFor(() => sock.sendPresenceUpdate.mock.calls.length >= 1)
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('available')
+    expect(sock.sendPresenceUpdate.mock.calls[0]).toEqual(['available'])
+    expect(client.lastInboundAt).toBe(initialInboundAt)
+    expect(client.lastInboundEvent).toBe(initialInboundEvent)
+
+    // Falha ao enviar presença não derruba socket, não conta falha de ping e só loga warn
+    sock.sendPresenceUpdate.mockRejectedValueOnce(new Error('presence timeout'))
+    const callsBefore = query.mock.calls.length
+    await waitFor(() => query.mock.calls.length > callsBefore + 1)
+    expect(sock.end).not.toHaveBeenCalled()
+    expect(client.probeFailures).toBe(0)
+    expect(client.lastInboundAt).toBe(initialInboundAt)
+    expect(client.lastInboundEvent).toBe(initialInboundEvent)
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'direto-presenca-ok', err: expect.stringContaining('presence timeout') }),
+      expect.any(String)
+    )
+    warn.mockRestore()
+  })
 })
 
 describe('stream:error de ack de status', () => {
