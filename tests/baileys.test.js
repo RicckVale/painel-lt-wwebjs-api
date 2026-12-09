@@ -722,7 +722,7 @@ describe('Watchdog do socket conectado (TCP meio-aberto sem close)', () => {
     const query = jest.fn()
       .mockRejectedValueOnce(new Error('ping timed out'))
       .mockResolvedValue({ tag: 'iq', attrs: { type: 'result' } })
-    const { client, sock } = await startOpen('direto-presenca-ok', query, { probeIntervalMs: 20, inboundSilenceMs: 3600000 })
+    const { client, sock } = await startOpen('direto-presenca-ok', query, { probeIntervalMs: 50, inboundSilenceMs: 3600000 })
     const initialInboundAt = client.lastInboundAt
     const initialInboundEvent = client.lastInboundEvent
 
@@ -1282,5 +1282,83 @@ describe('Cooldown de sincronização (resyncAppState e syncHistory)', () => {
     } finally {
       nowSpy.mockRestore()
     }
+  })
+})
+
+describe('Lote offline e recibo ativo (offline_batch e isOnline)', () => {
+  const { BaileysClient } = require('../src/baileys/client')
+  const clients = []
+  const startDirect = async (dirName, extra = {}) => {
+    const client = new BaileysClient({
+      sessionId: dirName,
+      authDir: path.join(process.env.SESSIONS_PATH, dirName),
+      options: { fetchLatestVersion: false, probeIntervalMs: 0, offlineBatchFallbackMs: 40, ...extra }
+    })
+    clients.push(client)
+    const origLoad = require('../src/baileys/loader').loadBaileys
+    await client.initialize()
+    return { client, sock: client.sock, origLoad }
+  }
+
+  afterAll(async () => {
+    for (const c of clients) await c.destroy().catch(() => { })
+  })
+
+  it('ao vincular o socket, ev recebe connection.update { isOnline: true } sem zerar lastInboundAt', async () => {
+    const client = new BaileysClient({
+      sessionId: 'direto-isonline',
+      authDir: path.join(process.env.SESSIONS_PATH, 'direto-isonline'),
+      options: { fetchLatestVersion: false, probeIntervalMs: 0, offlineBatchFallbackMs: 40 }
+    })
+    clients.push(client)
+    client.baileys = await require('../src/baileys/loader').loadBaileys()
+    const origMake = client.baileys.makeWASocket
+    const updates = []
+    client.baileys = {
+      ...client.baileys,
+      makeWASocket: (opts) => {
+        const sock = origMake(opts)
+        sock.ev.on('connection.update', (u) => updates.push(u))
+        return sock
+      }
+    }
+    client.authState = { creds: { registered: true, me: { id: '5511900000000:9@s.whatsapp.net' } }, keys: {} }
+    client.saveCreds = jest.fn(async () => { })
+    client._connect()
+    expect(updates).toContainEqual({ isOnline: true })
+    expect(client.lastInboundAt).toBeNull()
+  })
+
+  it('sem CB:ib,,offline_preview, envia offline_batch count 100 após o timer e não derruba se sendNode falhar', async () => {
+    const { logger } = require('../src/logger')
+    const warn = jest.spyOn(logger, 'warn')
+    const { client, sock } = await startDirect('direto-offline-sem-preview')
+    sock.sendNode = jest.fn(async () => { throw new Error('sendNode failed') })
+    sock.ev.emit('connection.update', { connection: 'open' })
+
+    await waitFor(() => sock.sendNode.mock.calls.length >= 1)
+    expect(sock.sendNode).toHaveBeenCalledTimes(1)
+    expect(sock.sendNode).toHaveBeenCalledWith({
+      tag: 'ib',
+      attrs: {},
+      content: [{ tag: 'offline_batch', attrs: { count: '100' } }]
+    })
+    expect(sock.end).not.toHaveBeenCalled()
+    expect(client.getStateSync()).toBe('CONNECTED')
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'direto-offline-sem-preview' }),
+      expect.any(String)
+    )
+    warn.mockRestore()
+  })
+
+  it('se ws emitir CB:ib,,offline_preview antes do timer, sendNode não é chamado', async () => {
+    const { sock } = await startDirect('direto-offline-com-preview')
+    sock.sendNode = jest.fn(async () => { })
+    sock.ev.emit('connection.update', { connection: 'open' })
+    sock.ws.emit('CB:ib,,offline_preview', { tag: 'ib', attrs: {}, content: [{ tag: 'offline_preview', attrs: {} }] })
+
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(sock.sendNode).not.toHaveBeenCalled()
   })
 })

@@ -485,6 +485,8 @@ class BaileysClient extends EventEmitter {
     this.probeFailures = 0
     this.probing = false
     this.droppingSocket = false
+    this.offlineBatchTimer = null
+    this.offlinePreviewReceived = false
     // Relógio de silêncio de mensagem: começa no connection open. Ping ok não zera.
     this.lastInboundAt = null
     this.lastInboundEvent = null
@@ -561,6 +563,8 @@ class BaileysClient extends EventEmitter {
   _connect () {
     if (this.destroyed) return
     this._stopWatchdog()
+    this._clearOfflineBatchTimer()
+    this.offlinePreviewReceived = false
     const b = this.baileys
     const blogger = this._baileysLogger()
     const keys = typeof b.makeCacheableSignalKeyStore === 'function'
@@ -655,6 +659,17 @@ class BaileysClient extends EventEmitter {
 
   _bindSocket (sock) {
     const ev = sock.ev
+    if (typeof ev?.emit === 'function') {
+      // Faz sendActiveReceipts nascer true no Baileys antes da primeira presença (sem zerar lastInboundAt).
+      ev.emit('connection.update', { isOnline: true })
+    }
+    if (sock?.ws && typeof sock.ws.on === 'function') {
+      sock.ws.on('CB:ib,,offline_preview', () => {
+        if (this.sock !== sock) return
+        this.offlinePreviewReceived = true
+        this._clearOfflineBatchTimer()
+      })
+    }
     const guard = (name, fn) => (...args) => {
       if (this.sock !== sock) return
       try {
@@ -732,12 +747,14 @@ class BaileysClient extends EventEmitter {
       this._noteInbound('connection.open')
       this._enableTcpKeepAlive(this.sock)
       this._startWatchdog(this.sock)
+      this._scheduleOfflineBatchFallback(this.sock)
       this.emit('authenticated')
       this.emit('ready')
       return
     }
     if (connection === 'close') {
       this._stopWatchdog()
+      this._clearOfflineBatchTimer()
       this._onClose(lastDisconnect)
     }
   }
@@ -783,6 +800,31 @@ class BaileysClient extends EventEmitter {
     if (this.probeTimer) clearInterval(this.probeTimer)
     this.probeTimer = null
     this.probeFailures = 0
+  }
+
+  _clearOfflineBatchTimer () {
+    if (this.offlineBatchTimer) clearTimeout(this.offlineBatchTimer)
+    this.offlineBatchTimer = null
+  }
+
+  _scheduleOfflineBatchFallback (sock) {
+    this._clearOfflineBatchTimer()
+    if (this.offlinePreviewReceived || !sock || this.sock !== sock) return
+    const delayMs = this._optMs('offlineBatchFallbackMs', 5000)
+    this.offlineBatchTimer = setTimeout(async () => {
+      this.offlineBatchTimer = null
+      if (this.destroyed || this.sock !== sock || this.state !== 'CONNECTED' || this.offlinePreviewReceived) return
+      if (typeof sock.sendNode !== 'function') return
+      logger.warn({ sessionId: this.sessionId }, 'CB:ib,,offline_preview não chegou após open; enviando offline_batch manualmente')
+      try {
+        await sock.sendNode({ tag: 'ib', attrs: {}, content: [{ tag: 'offline_batch', attrs: { count: '100' } }] })
+      } catch (err) {
+        logger.warn({
+          sessionId: this.sessionId,
+          err: String(err?.message || err || '').slice(0, 200)
+        }, 'Falha ao enviar offline_batch manual no Baileys')
+      }
+    }, delayMs)
   }
 
   async _probe (sock) {
@@ -889,6 +931,7 @@ class BaileysClient extends EventEmitter {
   }
 
   _onClose (lastDisconnect) {
+    this._clearOfflineBatchTimer()
     const err = lastDisconnect?.error
     const code = err?.output?.statusCode ?? err?.statusCode ?? null
     if (this.destroyed) return
@@ -970,6 +1013,7 @@ class BaileysClient extends EventEmitter {
   async destroy () {
     this.destroyed = true
     this._stopWatchdog()
+    this._clearOfflineBatchTimer()
     if (this.historyReadyTimer) clearTimeout(this.historyReadyTimer)
     this.historyReadyTimer = null
     if (this.reconnectTimer) {
