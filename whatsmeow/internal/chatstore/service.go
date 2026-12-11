@@ -231,7 +231,8 @@ func (s *Service) canonicalChat(ctx context.Context, sc SessionContext, primary,
 	return canonical, chatID
 }
 
-// ResolveChatID devolve o id de conversa canônico para o id informado pelo CRM.
+// ResolveChatID valida o id informado pelo CRM e devolve o JID canônico (telefone quando o LID é
+// conhecido) e o id de conversa correspondente. Só aceita pessoa, LID e grupo: canal é ErrNotSupported.
 func (s *Service) ResolveChatID(ctx context.Context, sessionID, id string) (types.JID, string, error) {
 	sc, err := s.session(sessionID)
 	if err != nil {
@@ -241,6 +242,12 @@ func (s *Service) ResolveChatID(ctx context.Context, sessionID, id string) (type
 	if !ok {
 		return types.EmptyJID, "", ErrChatNotFound
 	}
-	_, chatID := s.canonicalChat(ctx, sc, parsed, types.EmptyJID)
-	return parsed, chatID, nil
+	if IsNewsletterJID(parsed) {
+		return types.EmptyJID, "", ErrNotSupported
+	}
+	if !isStoredChat(parsed) {
+		return types.EmptyJID, "", ErrChatNotFound
+	}
+	canonical, chatID := s.canonicalChat(ctx, sc, parsed, types.EmptyJID)
+	return canonical, chatID, nil
 }

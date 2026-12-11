@@ -242,3 +242,13 @@ func (s *Service) MarkChatRead(ctx context.Context, sessionID, chatID string) er
 	zero := 0
 	return upsertChat(ctx, s.db, sessionID, chatID, ChatPatch{UnreadCount: &zero})
 }
+
+// MarkChatUnread marca a conversa como não lida (contador no mínimo 1).
+func (s *Service) MarkChatUnread(ctx context.Context, sessionID, chatID string) error {
+	prev, _, err := getChat(ctx, s.db, sessionID, chatID)
+	if err != nil {
+		return err
+	}
+	unread := max(prev.UnreadCount, 1)
+	return upsertChat(ctx, s.db, sessionID, chatID, ChatPatch{UnreadCount: &unread})
+}
