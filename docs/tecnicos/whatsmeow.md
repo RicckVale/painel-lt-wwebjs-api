@@ -1,0 +1,126 @@
+# Módulo: serviço Go sobre whatsmeow (`whatsmeow/`)
+
+## Visão geral
+
+Serviço em Go que vai substituir o motor Baileys. Expõe a mesma API HTTP, os mesmos webhooks e o mesmo WebSocket do wwebjs em Node, para o `api/` e o `web/` não mudarem. O contrato (rotas, eventos, mapeamento) está em `whatsmeow-contrato.md`.
+
+Estado em 11/12/2026: **núcleo pronto** (config, sessões, QR, pareamento por código, webhooks, WebSocket, rotas `/ping` e `/session/*`). Mensagens, chats, contatos e grupos são as próximas fatias. O serviço Node continua sendo o de produção até o cutover.
+
+## Como compilar e testar
+
+Módulo próprio em `whatsmeow/` (`go.mod` com `go 1.26.0`, o mínimo exigido pelo whatsmeow). Não usa CGO.
+
+```
+cd whatsmeow
+go test ./...                                   # testes sem rede
+go build -o bin/wwebjs-whatsmeow ./cmd/server   # binário (bin/ está no .gitignore)
+WHATSMEOW_LIVE_TEST=1 go test ./internal/server -run TestLiveSessionQR -v   # fumaça com rede, sem parear
+```
+
+**Go não está instalado no Server 2.** Esta fatia usou um toolchain oficial (go1.27.5) baixado numa pasta temporária do terminal, que some com ele. Para o QA, o build e a produção é preciso instalar Go 1.26 ou superior no servidor.
+
+## Pacotes
+
+| Pacote | Papel | Espelha no Node |
+|---|---|---|
+| `cmd/server` | lê config, abre o banco, sobe HTTP, restaura sessões, encerra no SIGTERM/SIGINT sem logout | `server.js` |
+| `internal/config` | variáveis de ambiente, mesmos nomes do `.env` atual | `src/config.js` |
+| `internal/store` | SQLite único `<SESSIONS_PATH>/whatsmeow.db`: sqlstore do whatsmeow + tabela `session_map` | pastas `baileys-<id>/` |
+| `internal/session` | `Manager` (mapa de sessões, trava por sessão) e `Session` (estado, QR, reconexão, eventos) | `src/sessions.js` + conexão do `baileys/client.js` |
+| `internal/events` | nomes dos `dataType`, payloads, `Publisher` (webhook + WebSocket) e serializador básico de mensagem | `initializeEvents` |
+| `internal/webhook` | entrega HTTP dos eventos | `triggerWebhook` (`src/utils.js`) |
+| `internal/ws` | WebSocket por sessão | `src/websocket.js` |
+| `internal/jid` | JID do whatsmeow → id no formato whatsapp-web.js | `src/baileys/jid.js` |
+| `internal/httpapi` | tipos de rota, `Deps` e respostas (`SendError`, `SendNotSupported`) | `sendErrorResponse` |
+| `internal/server` | registro de rotas, middlewares, CORS e upgrade de WebSocket | `src/routes.js`, `src/middleware.js`, `src/app.js` |
+| `internal/handlers/health`, `internal/handlers/session` | `/ping`, `/localCallbackExample`, `/session/*` | `healthController.js`, `sessionController.js` |
+
+## Como plugar rotas novas (próximas fatias)
+
+O registro fica em `internal/server/registry.go`. Uma fatia nova cria o seu pacote em `internal/handlers/<grupo>` com uma função `Routes(deps httpapi.Deps) []httpapi.Route` e acrescenta **uma linha** em `server.Modules`. Nada mais no servidor muda.
+
+Cada `httpapi.Route` declara o que o servidor aplica:
+
+- `Public: true` dispensa o `x-api-key` (só `/ping` usa).
+- `Session: httpapi.SessionName` valida o formato do `sessionId` (422), como as rotas `/session/*`.
+- `Session: httpapi.SessionConnected` valida o formato e exige sessão conectada (404 `session_not_found` ou `session_not_connected`). É o que `/client`, `/chat`, `/groupChat`, `/message`, `/contact` e `/channel` usam.
+- `RateLimit: true` aplica o limite por IP.
+
+Dentro do módulo, `deps.Sessions` dá acesso ao `Manager`:
+
+- `Client(sessionId)` devolve o `*whatsmeow.Client` da sessão.
+- `OnEvent(hook)` recebe todos os eventos do whatsmeow de todas as sessões, depois do tratamento do núcleo. É por aqui que mensagens, chats e contatos alimentam os seus stores.
+- `SetSerializer(...)` troca o `events.BasicSerializer` pelo serializador completo de mensagens.
+- `Publisher()` e `Session.Publish(dataType, data)` enviam eventos ao webhook e ao WebSocket.
+- `Store()` dá a conexão SQLite para as tabelas novas (`chats`, `messages`, `contacts`).
+
+Recurso sem suporte responde com `httpapi.SendNotSupported(w)`: 501 com o texto `not_supported_by_baileys`, que o `api/` já trata. O texto só muda no cutover.
+
+## Sessões
+
+Estados (`GET /session/status/:id`, campo `state`), iguais aos do `BaileysClient`:
+
+| Estado | Quando |
+|---|---|
+| `STARTING` | sem pareamento, conectando, ainda sem QR |
+| `UNPAIRED` | QR disponível; ou sessão encerrada por logout ou bloqueio |
+| `OPENING` | pareada, conectando ou reconectando |
+| `CONNECTED` | pronta |
+| `CONFLICT` | outra conexão assumiu a mesma credencial |
+
+Regras:
+
+- `start` devolve na hora (`202`). A conexão corre em segundo plano. Sessão já em memória responde `session_initialization_in_progress` ou `session_already_connected`. Sessão morta (logout, conflito, bloqueio) é descartada e recriada.
+- **QR**: o whatsmeow entrega uma lista de códigos por conexão. O primeiro vale 60 s e os seguintes 20 s. Cada troca publica o evento `qr`. Quando a lista acaba, a sessão reconecta para gerar outros, até alguém parear ou a sessão ser encerrada.
+- O texto do QR tem o formato atual do whatsmeow: `https://wa.me/settings/linked_devices#<ref>,<chaves>`. O `api/` trata o QR como texto opaco, então nada muda para ele.
+- **Pareamento por código**: `POST /session/requestPairingCode/:id` espera o primeiro QR (até 20 s) e chama `PairPhone` com o nome `Chrome (Mac OS)`, o mesmo perfil que o Baileys usava. O aparelho aparece no celular como Chrome em Mac OS.
+- **Reconexão**: sessão pareada usa a reconexão do próprio whatsmeow (espera de `falhas × 2 s`, com teto de 30 s). Depois de 3 falhas seguidas o CRM recebe `disconnected` com `CONNECTION_LOST`, uma vez por queda.
+- **Watchdog** (`BAILEYS_PROBE_INTERVAL_MS`): sessão pareada sem socket por duas rodadas é reconectada; sessão conectada sem receber mensagem nem recibo por `BAILEYS_INBOUND_SILENCE_MS` tem a conexão reiniciada. Keep-alive sem resposta `BAILEYS_PROBE_MAX_FAILURES` vezes seguidas também reinicia a conexão.
+- **Restauração**: com `AUTO_START_SESSIONS`, todas as linhas do `session_map` sobem no boot. Só existe linha para sessão pareada.
+- `stop` e o encerramento do processo desconectam sem logout: a credencial fica no banco.
+- `terminate` em sessão conectada faz `Logout` no WhatsApp. **Se o logout falhar, nada é apagado e a rota responde 500**, para não deixar um aparelho fantasma no celular. Sessão desconectada tem a credencial apagada só localmente, como o Node faz hoje.
+- Logout feito pelo celular: o whatsmeow apaga o device sozinho; a sessão sai da memória e do `session_map`, e o próximo `start` gera QR novo.
+
+## Eventos publicados nesta fatia
+
+`qr`, `code`, `change_state`, `authenticated`, `ready`, `disconnected`, `auth_failure`, `message`, `message_create`, `message_ack`. Formatos na seção 2 do contrato.
+
+| Evento do whatsmeow | Publicado |
+|---|---|
+| `Connected` | `change_state` (`CONNECTED`), `authenticated`, `ready` |
+| `LoggedOut` 401 | `disconnected` `LOGOUT` |
+| `LoggedOut` 403 ou 406, `TemporaryBan`, `ConnectFailure` não temporário | `auth_failure` + `disconnected` `FORBIDDEN` |
+| `ClientOutdated` | `auth_failure` + `disconnected` `MULTIDEVICE_MISMATCH` |
+| `StreamReplaced` | `disconnected` `CONFLICT` |
+| 3 falhas de reconexão | `disconnected` `CONNECTION_LOST` |
+| `Message` de terceiros | `message` |
+| `Message` própria (enviada pelo celular) | `message_create` |
+| `Receipt` entregue, lido ou reproduzido em conversa 1:1 | `message_ack` com 2, 3 ou 4 |
+
+O `events.BasicSerializer` cobre texto e os metadados de mídia. Ficam para a fatia de mensagens: webhook `media`, reação, edição, revogação, enquete, `history_ready`, recibos de grupo e o ack 1 no retorno do envio.
+
+## Webhook
+
+Igual ao `triggerWebhook` do Node: `POST` na URL da sessão (`<SESSIONID>_WEBHOOK_URL` ou `BASE_WEBHOOK_URL`), corpo `{"dataType","data","sessionId"}`, header `x-api-key` com a `API_KEY`. **Sem assinatura e sem retentativa**: falha só gera log. `ready` e `authenticated` saem sem a chave `data`.
+
+Diferença interna: a entrega passa por uma fila de 2000 eventos com 16 envios simultâneos e timeout de 30 s por requisição. Fila cheia descarta o evento com log de erro, em vez de acumular memória sem limite.
+
+## Decisões desta fatia
+
+- **`authenticated` sai junto com `ready`, na conexão aberta**, como o wwebjs atual faz. A tabela do contrato sugeria publicar `authenticated` já no `PairSuccess`, mas o `api/` marca a instância como conectada ao receber `authenticated`, e nesse momento as rotas ainda responderiam `session_not_connected`.
+- **Driver SQLite sem CGO validado**: `modernc.org/sqlite` entregue ao sqlstore por `NewWithDB(db, "sqlite3")` migra, grava, lê e apaga device (teste em `internal/store`). O binário compila com `CGO_ENABLED=0`.
+- **O contexto passado a `ConnectContext` vale pela vida da conexão** (keep-alive, fila de eventos, reconexão). Não pode ter timeout. Por isso `BAILEYS_CONNECT_TIMEOUT_MS` ainda não é aplicado.
+- **Erros internos não vão na resposta**: onde o Node devolvia `error.message`, o Go devolve um código curto (`session_start_failed`, `session_stop_failed`, `session_restart_failed`, `session_terminate_failed`, `session_flush_failed`, `pairing_code_request_failed`, `qr_image_failed`) e o detalhe fica no log. O `api/` não depende do texto desses erros.
+- Rate limit só na rota `/localCallbackExample`, como em `src/routes.js`.
+- Rota inexistente responde `404 {"success":false,"error":"Not Found"}` em JSON (o Express respondia HTML).
+- WebSocket aceita `{BASE_PATH}/ws/{sessionId}`. O Node monta o prefixo como `${basePath}/ws/`, que com `BASE_PATH=/` vira `//ws/`; o Go aceita os dois.
+
+## Variáveis de ambiente
+
+Mesmos nomes do `.env` atual (tabela na seção 5.3 do contrato). Já aplicadas: `PORT`, `ENV_PATH`, `SESSIONS_PATH`, `API_KEY`, `BASE_WEBHOOK_URL`, `<SESSIONID>_WEBHOOK_URL`, `ENABLE_WEBHOOK`, `DISABLED_CALLBACKS`, `ENABLE_WEBSOCKET`, `BASE_PATH`, `TRUST_PROXY`, `ALLOWED_ORIGINS`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `LOG_LEVEL`, `MAX_ATTACHMENT_SIZE` (teto do corpo), `SET_MESSAGES_AS_SEEN`, `AUTO_START_SESSIONS`, `ENABLE_LOCAL_CALLBACK_EXAMPLE`, `BAILEYS_PROBE_INTERVAL_MS`, `BAILEYS_PROBE_MAX_FAILURES`, `BAILEYS_INBOUND_SILENCE_MS`, `BAILEYS_DEFAULT_QUERY_TIMEOUT_MS`, `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`.
+
+Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_READY_DEBOUNCE_MS`, `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS`, `BAILEYS_STORE_*`, `BAILEYS_SYNC_FULL_HISTORY`, `BAILEYS_KEEP_ALIVE_INTERVAL_MS`, `BAILEYS_CONNECT_TIMEOUT_MS`, `BAILEYS_PROBE_TIMEOUT_MS`, `ENABLE_SWAGGER_ENDPOINT`. O keep-alive do whatsmeow é fixo (ping a cada 20 a 30 s).
+
+## Histórico de Modificações Recentes
+
+- 11/12/2026 — núcleo do serviço Go: config, store SQLite, gerenciador de sessões, QR, pareamento por código, webhook, WebSocket, registro de rotas e rotas `/ping` e `/session/*`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`

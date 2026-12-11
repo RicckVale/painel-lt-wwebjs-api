@@ -1,6 +1,6 @@
 # Contrato wwebjs ↔ whatsmeow (migração do Baileys)
 
-Status: **especificação**. Nenhum código de produção foi alterado. As próximas fatias implementam a partir deste arquivo.
+Status: **especificação**, com a fatia 2 (núcleo Go) implementada em 11/12/2026: ver `whatsmeow.md`. O serviço Node segue sendo o de produção até o cutover.
 
 Decisão do dono: troca total do Baileys pelo [whatsmeow](https://github.com/tulir/whatsmeow) (Go), removendo o Baileys ao final. O serviço Go em `wwebjs/whatsmeow/` expõe **a mesma API HTTP** (rotas de `src/routes.js`), os **mesmos webhooks** (`POST` com `{ dataType, data, sessionId }`) e o **mesmo WebSocket** do wwebjs atual, para o `api/` (módulo WWEBJS, só fala HTTP REST) e o `web/` quase não mudarem.
 
@@ -9,7 +9,7 @@ Decisão do dono: troca total do Baileys pelo [whatsmeow](https://github.com/tul
 - Lido no wwebjs atual: `src/routes.js`, `src/controllers/*`, `src/baileys/{client,serialize,store,structures,jid}.js`, `src/sessions.js`, `src/websocket.js`, `src/middleware.js`, `src/utils.js`, `src/config.js`, `swagger.json`, `tests/*` (`tests/baileys.test.js` tem 1557 linhas de cenários que viram o critério de aceite).
 - Lido no `api/`: `src/wwebjs/wwebjs-adapter.service.ts` (cliente HTTP), `wwebjs-ingest.service.ts` (consumo dos webhooks), `wwebjs-webhook.controller.ts` (`POST /webhook/whatsapp`), e os callers em `wwebjs-sync`, `wwebjs-advanced`, `crm-wwebjs-driver`, `crm-unified`, `v1-inbox`, `chatbot`, `mcp/tools/flows`.
 - Documentação do whatsmeow: pesquisada via pkg.go.dev e README (ver seção 3 e as marcações "confirmar").
-- **Go não está instalado neste ambiente**: `go version` → `command not found`; `/usr/local/go/bin` e `~/go` inexistentes. Nada foi compilado.
+- **Go não está instalado no servidor**: `go version` → `command not found`; `/usr/local/go/bin` e `~/go` inexistentes. A fatia 2 compilou e testou com um toolchain oficial (go1.27.5) baixado numa pasta temporária do terminal; a instalação no servidor continua pendente.
 - **Versão exigida pelo whatsmeow**: `go 1.26.0` com `toolchain go1.27.4` (lido no `go.mod` do branch `main`, em 11/12/2026). Pré-requisito da fatia 2: instalar Go 1.26+ no servidor de build e rodar `go version` antes de qualquer código Go.
 
 ## 1. Rotas HTTP
@@ -385,8 +385,8 @@ Fonte: pkg.go.dev de `go.mau.fi/whatsmeow` (versão lida: `v0.0.0-20261209130540
 | `events.Message` com `Info.Edit` = `"1"` (MessageEdit) | `message_edit` | [C] |
 | `events.Receipt` (`ReceiptType` em `types`) | `message_ack` | escala: enviado 1, entregue 2, lido 3, reproduzido 4, erro -1 |
 | `events.QR` / itens do canal | `qr` | |
-| `events.PairSuccess` | `authenticated` | grava o JID em `session_map` |
-| `events.Connected` | `ready` | |
+| `events.PairSuccess` | — | grava o JID em `session_map`; sem webhook |
+| `events.Connected` | `authenticated` + `ready` | **implementado assim na fatia 2**, como o wwebjs atual: `authenticated` antes da conexão aberta faria o `api/` marcar a instância como conectada cedo demais |
 | `events.LoggedOut` (`Reason`: 401 `LoggedOut`, 403 `MainDeviceGone`, 405 `ClientOutdated`, 406 `UnknownLogout`/banido, 402 `TempBanned` [C]) | `disconnected` com `reason` | 406 = suspeita de banimento: sinalizar |
 | `events.Disconnected`, `events.StreamReplaced`, `events.ClientOutdated` [C] | `disconnected` / alerta | |
 | `events.Archive`, `events.Mute`, `events.Pin` [C] | `chat_archived`, `chat_muted`, `chat_pinned` | fecha a lacuna de 2.2 |
@@ -478,7 +478,7 @@ Biblioteca HTTP: `net/http` da stdlib (Go 1.22+ tem roteamento com método e pat
 
 Por que único e não um arquivo por sessão: um arquivo para backup e para limpeza, uma conexão de escrita e menos handles. Quem quiser isolamento de falha ou de lock escolhe `whatsmeow-<sessionId>.db`, com custo de N conexões e migração por arquivo. Revisar se passar de ~50 sessões ou aparecer contenção de lock.
 
-Driver: a godoc do sqlstore [C] mostra `sqlstore.New(ctx, "sqlite3", ...)` com `mattn/go-sqlite3` (CGO). Para evitar CGO no build de produção, a hipótese é abrir o banco com um driver pure Go (`modernc.org/sqlite`, nome do driver `sqlite`) e passar o `*sql.DB` por `sqlstore.NewWithDB(db, "sqlite3", log)` [C assinatura]. **Não confirmado**: se o sqlstore aceita isso sem checar o nome do driver. Validar na fatia 2 com um teste de pareamento simulado. Se não funcionar, o plano B é `mattn/go-sqlite3` com CGO e toolchain C no servidor.
+Driver: a godoc do sqlstore [C] mostra `sqlstore.New(ctx, "sqlite3", ...)` com `mattn/go-sqlite3` (CGO). Para evitar CGO no build de produção, a hipótese é abrir o banco com um driver pure Go (`modernc.org/sqlite`, nome do driver `sqlite`) e passar o `*sql.DB` por `sqlstore.NewWithDB(db, "sqlite3", log)` [C assinatura]. **Confirmado na fatia 2** (`internal/store/store_test.go`): migração, gravação, leitura e remoção de device funcionam com o driver pure Go, e o binário compila com `CGO_ENABLED=0`. O DSN usa `foreign_keys(1)` (exigido pelo `Upgrade`), WAL, `busy_timeout` e `_txlock=immediate`.
 
 Atenção (godoc [C]): `NewWithDB` **não** roda `Upgrade` sozinho. Chamar `container.Upgrade(ctx)` no start, senão as tabelas do whatsmeow não existem.
 
@@ -536,8 +536,8 @@ Alinhado ao `PLANO.md` da conversa. Cada fatia só começa com o anterior verde.
 
 ## 7. Pendências imediatas
 
-- **Bloqueante para a fatia 2**: instalar Go 1.26+ no servidor de build (`go version` não existe hoje; o `go.mod` do whatsmeow exige 1.26.0, toolchain 1.27.4). Sem isso não há código Go a compilar.
+- **Instalar Go 1.26+ no servidor** (`go version` não existe hoje; o `go.mod` do whatsmeow exige 1.26.0). A fatia 2 usou um toolchain temporário; QA, build e produção dependem da instalação.
+- Pareamento real com um número de teste (QR lido e código de pareamento): a fatia 2 só validou até o QR sair.
 - Validar com `go doc` os itens marcados **[V]** na seção 3 (retornos e nomes vindos de resumo). Os itens **[C]** já foram lidos na página do pkg.go.dev.
-- Validar o driver pure Go com `NewWithDB` (seção 5.2), na fatia 2.
 - Decidir com o dono o aviso de re-pareamento: todas as sessões precisam de QR de novo no cutover.
 - Decidir o destino dos handlers de `chat_muted`/`chat_pinned`/`chat_unarchived` que o ingest já trata mas nenhum emissor produz: a fatia 4 os emite via app-state, e o `api/` não muda.

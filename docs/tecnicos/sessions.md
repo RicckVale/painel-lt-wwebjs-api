@@ -133,6 +133,8 @@ O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_
 
 ## Histórico de Modificações Recentes
 
+- 11/12/2026 — núcleo do serviço Go sobre whatsmeow em `whatsmeow/` (sessões, QR, pareamento por código, webhooks, WebSocket, rotas `/session/*`); o motor de produção continua sendo o Baileys até o cutover. Doc técnico em `whatsmeow.md`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`
+
 - 11/12/2026 — plano e contrato da migração do Baileys para whatsmeow (Go): rotas, eventos, mapeamento e layout em `../2026/12/semana-50/11122026_plano_migracao_whatsmeow.md`; contrato completo em `whatsmeow-contrato.md`. Nenhum código alterado.
 
 - 09/12/2026 — `_guardStatusAckStreamError` passa a ignorar `CB:xmlstreamend` numa janela de 1 s após `stream:error` de ack inofensivo quando `ws.isOpen !== false`, evitando quedas `428` a cada ~50 min; com `ws` fechado ou fora da janela, segue para `end()`. Ver `../2026/12/semana-50/09122026_fix_xmlstreamend_apos_ack_status_baileys.md`
