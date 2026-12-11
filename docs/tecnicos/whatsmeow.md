@@ -109,6 +109,7 @@ Regras:
 - **Reconexão**: sessão pareada usa a reconexão do próprio whatsmeow (espera de `falhas × 2 s`, com teto de 30 s). Depois de 3 falhas seguidas o CRM recebe `disconnected` com `CONNECTION_LOST`, uma vez por queda.
 - **Watchdog** (`BAILEYS_PROBE_INTERVAL_MS`): sessão pareada sem socket por duas rodadas é reconectada; sessão conectada sem receber mensagem nem recibo por `BAILEYS_INBOUND_SILENCE_MS` tem a conexão reiniciada. Keep-alive sem resposta `BAILEYS_PROBE_MAX_FAILURES` vezes seguidas também reinicia a conexão.
 - **Restauração**: com `AUTO_START_SESSIONS`, todas as linhas do `session_map` sobem no boot. Só existe linha para sessão pareada.
+- **App state corrompido** (`internal/session/appstate.go`): `AppStateSyncError` com `mismatching LTHash` ou `mismatching patch MAC` gera um full sync se o erro veio de um patch incremental. Se veio do snapshot do full sync, o serviço pede a coleção ao celular (`BuildAppStateRecoveryRequest`), porque repetir o full sync baixaria o mesmo snapshot. Cada ação vale uma vez por coleção a cada 30 min, sempre em goroutine (o evento sai com o lock do app state preso). Um minuto depois de cada conexão, as coleções sem versão local são buscadas de novo (`onlyIfNotSynced`).
 - `stop` e o encerramento do processo desconectam sem logout: a credencial fica no banco.
 - `terminate` em sessão conectada faz `Logout` no WhatsApp. **Se o logout falhar, nada é apagado e a rota responde 500**, para não deixar um aparelho fantasma no celular. Sessão desconectada tem a credencial apagada só localmente, como o Node faz hoje.
 - Logout feito pelo celular: o whatsmeow apaga o device sozinho; a sessão sai da memória e do `session_map`, e o próximo `start` gera QR novo.
@@ -178,6 +179,7 @@ Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_ON
 
 ## Histórico de Modificações Recentes
 
+- 11/12/2026 — fix: app state com `mismatching LTHash` no snapshot logo após o pareamento; a sessão pede a coleção ao celular (recuperação do WhatsApp Web) e faz full sync em erro de patch incremental. Ver `../2026/12/semana-50/11122026_fix_lthash_appstate.md`
 - 11/12/2026 — cutover: rotas de conta em `/client` (as quatro P0 que faltavam: `getClassInfo`, `getState`, `getWWebVersion`, `setStatus`), teste de contrato P0 (`scripts/contract-p0.mjs`), remoção do Baileys e do servidor Node, Dockerfile/compose/PM2/CI para o binário e procedimento de produção em `deploy-producao.md`. Ver `../2026/12/semana-50/11122026_implementacao_cutover_whatsmeow.md`
 
 - 11/12/2026 — conversas, contatos, grupos e canais; integração entre mensagens e chatstore (um publicador por webhook, rotas sem duplicata, fetchMessages com o serializador completo e com os envios da API); teste de cobertura das 149 rotas. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_chats_contatos_grupos_canais.md`
