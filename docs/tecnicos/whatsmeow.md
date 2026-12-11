@@ -99,6 +99,27 @@ Regras:
 
 O `events.BasicSerializer` cobre texto e os metadados de mídia. Ficam para a fatia de mensagens: webhook `media`, reação, edição, revogação, enquete, `history_ready`, recibos de grupo e o ack 1 no retorno do envio.
 
+## Mensagens (fatia 3)
+
+O motor fica em `internal/messaging` e se liga ao núcleo só por `Sessions.SetSerializer` e `Sessions.OnEvent` (em `messaging.Shared`, chamado por `messagehandlers.Routes`). Rotas em `internal/handlers/messages`, uma por arquivo; a lógica fica no motor, atrás da interface `messages.Service` (testes usam fake).
+
+| Pacote | Papel |
+|---|---|
+| `internal/serialize` | proto do whatsmeow → formato do `serialize.js` (ids, from/to/author, LID → `@c.us`, tipo, corpo, quoted, mídia, menções, location, vCards, enquete, reação) |
+| `internal/media` | preparo de mídia para envio e download por URL (teto `MAX_ATTACHMENT_SIZE`, link-local bloqueado) |
+| `internal/msgstore` | tabela `wm_messages` no `whatsmeow.db`, com o proto de cada mensagem; teto `BAILEYS_STORE_MAX_MESSAGES_PER_CHAT` |
+| `internal/messaging` | webhooks de mensagem, envio, ações e histórico; tudo via interface `WAClient` |
+
+Webhooks: `message` (+ `media`), `message_create` (uma vez por id, inclusive o eco do envio pela API, que o whatsmeow não devolve como evento), `message_ack` (1 no retorno do envio; 2, 3, 4 por recibo 1:1; o armazenamento só sobe o ack), `message_reaction`, `message_edit`, `message_revoke_everyone`, `history_ready`.
+
+Regras:
+- **Histórico só vira webhook para id novo e dentro de `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`**; o resto fica no `wm_messages` e chega ao CRM por `fetchMessages` (`messaging.Service.List`, rota na fatia 4). Falha ao gravar o lote = nenhum webhook do lote. `ON_DEMAND` não dispara `history_ready`.
+- Recibo de grupo não vira `message_ack` (paridade com o Baileys, que emite `message-receipt.update` sem converter).
+- "Mensagem não encontrada" responde 500, como no Node: 404 nessas rotas significa sessão inexistente para o `api/`.
+- `POST /message/delete` sem `everyone` só remove do armazenamento local (o whatsmeow não tem "apagar para mim").
+- Nova sessão de outra conta apaga as mensagens antigas da sessão na conexão; `LoggedOut` apaga todas.
+
+
 ## Webhook
 
 Igual ao `triggerWebhook` do Node: `POST` na URL da sessão (`<SESSIONID>_WEBHOOK_URL` ou `BASE_WEBHOOK_URL`), corpo `{"dataType","data","sessionId"}`, header `x-api-key` com a `API_KEY`. **Sem assinatura e sem retentativa**: falha só gera log. `ready` e `authenticated` saem sem a chave `data`.
@@ -119,8 +140,11 @@ Diferença interna: a entrega passa por uma fila de 2000 eventos com 16 envios s
 
 Mesmos nomes do `.env` atual (tabela na seção 5.3 do contrato). Já aplicadas: `PORT`, `ENV_PATH`, `SESSIONS_PATH`, `API_KEY`, `BASE_WEBHOOK_URL`, `<SESSIONID>_WEBHOOK_URL`, `ENABLE_WEBHOOK`, `DISABLED_CALLBACKS`, `ENABLE_WEBSOCKET`, `BASE_PATH`, `TRUST_PROXY`, `ALLOWED_ORIGINS`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `LOG_LEVEL`, `MAX_ATTACHMENT_SIZE` (teto do corpo), `SET_MESSAGES_AS_SEEN`, `AUTO_START_SESSIONS`, `ENABLE_LOCAL_CALLBACK_EXAMPLE`, `BAILEYS_PROBE_INTERVAL_MS`, `BAILEYS_PROBE_MAX_FAILURES`, `BAILEYS_INBOUND_SILENCE_MS`, `BAILEYS_DEFAULT_QUERY_TIMEOUT_MS`, `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`.
 
-Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_READY_DEBOUNCE_MS`, `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS`, `BAILEYS_STORE_*`, `BAILEYS_SYNC_FULL_HISTORY`, `BAILEYS_KEEP_ALIVE_INTERVAL_MS`, `BAILEYS_CONNECT_TIMEOUT_MS`, `BAILEYS_PROBE_TIMEOUT_MS`, `ENABLE_SWAGGER_ENDPOINT`. O keep-alive do whatsmeow é fixo (ping a cada 20 a 30 s).
+Aplicadas pela fatia de mensagens: `BAILEYS_HISTORY_READY_DEBOUNCE_MS`, `BAILEYS_STORE_MAX_MESSAGES_PER_CHAT`; `MAX_ATTACHMENT_SIZE` também limita mídia por URL e o webhook `media`.
+
+Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS`, `BAILEYS_STORE_PERSIST_MESSAGES_PER_CHAT` e os demais `BAILEYS_STORE_*`, `BAILEYS_SYNC_FULL_HISTORY`, `BAILEYS_KEEP_ALIVE_INTERVAL_MS`, `BAILEYS_CONNECT_TIMEOUT_MS`, `BAILEYS_PROBE_TIMEOUT_MS`, `ENABLE_SWAGGER_ENDPOINT`. O keep-alive do whatsmeow é fixo (ping a cada 20 a 30 s).
 
 ## Histórico de Modificações Recentes
 
 - 11/12/2026 — núcleo do serviço Go: config, store SQLite, gerenciador de sessões, QR, pareamento por código, webhook, WebSocket, registro de rotas e rotas `/ping` e `/session/*`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`
+- 11/12/2026 — mensagens no serviço Go: serializador completo, webhooks de mensagem/ack/reação/edição/revogação/histórico, envio de todos os tipos, ações de `/message/*`, lido e digitando, download de mídia e tabela `wm_messages`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_mensagens_go.md`

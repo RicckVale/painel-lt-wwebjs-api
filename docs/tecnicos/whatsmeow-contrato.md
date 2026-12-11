@@ -539,5 +539,6 @@ Alinhado ao `PLANO.md` da conversa. Cada fatia só começa com o anterior verde.
 - **Instalar Go 1.26+ no servidor** (`go version` não existe hoje; o `go.mod` do whatsmeow exige 1.26.0). A fatia 2 usou um toolchain temporário; QA, build e produção dependem da instalação.
 - Pareamento real com um número de teste (QR lido e código de pareamento): a fatia 2 só validou até o QR sair.
 - Validar com `go doc` os itens marcados **[V]** na seção 3 (retornos e nomes vindos de resumo). Os itens **[C]** já foram lidos na página do pkg.go.dev.
+- Fatia 3 (mensagens) entregue em 11/12/2026 (`docs/tecnicos/whatsmeow.md`, seção Mensagens). Diferenças de contrato no Go: erro inesperado das rotas de mensagem responde código curto (`message_send_failed`, `media_upload_failed`, `media_download_failed`, `media_url_download_failed`, `operation_failed`) em vez do texto interno; `getMentions` e `runMethod` respondem 501; `delete` sem `everyone` não some do celular. Ficam para a fatia 4: `/chat/fetchMessages` (sobre `messaging.Service.List`), `getMentions`, `getPollVotes` e `syncHistory` sob demanda.
 - Decidir com o dono o aviso de re-pareamento: todas as sessões precisam de QR de novo no cutover.
 - Decidir o destino dos handlers de `chat_muted`/`chat_pinned`/`chat_unarchived` que o ingest já trata mas nenhum emissor produz: a fatia 4 os emite via app-state, e o `api/` não muda.
