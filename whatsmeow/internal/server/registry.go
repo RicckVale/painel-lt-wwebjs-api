@@ -2,6 +2,7 @@ package server
 
 import (
 	"floume/wwebjs-whatsmeow/internal/handlers/health"
+	messagehandlers "floume/wwebjs-whatsmeow/internal/handlers/messages"
 	sessionhandlers "floume/wwebjs-whatsmeow/internal/handlers/session"
 	"floume/wwebjs-whatsmeow/internal/httpapi"
 )
@@ -20,4 +21,5 @@ import (
 var Modules = []httpapi.Module{
 	health.Routes,
 	sessionhandlers.Routes,
+	messagehandlers.Routes, // internal/handlers/messages: envio, /message/*, lido e digitando
 }
