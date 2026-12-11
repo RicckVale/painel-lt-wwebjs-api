@@ -1,50 +1,17 @@
-# Use the official Node.js Debian image as the base image
-FROM node:22-bookworm-slim AS base
+# Serviço WhatsApp do Floume (motor whatsmeow, Go). Binário estático, sem CGO e sem Chrome.
+FROM golang:1.27-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+COPY whatsmeow/go.mod whatsmeow/go.sum ./
+RUN go mod download
+COPY whatsmeow/ ./
+RUN go build -trimpath -ldflags "-s -w" -o /out/wwebjs-whatsmeow ./cmd/server
 
-ENV CHROME_BIN="/usr/bin/chromium" \
-    PUPPETEER_EXECUTABLE_PATH="/usr/bin/chromium" \
-    PUPPETEER_SKIP_CHROMIUM_DOWNLOAD="true" \
-    NODE_ENV="production"
-
-WORKDIR /usr/src/app
-
-FROM base AS deps
-
-ARG USE_EDGE=false
-
-COPY package*.json ./
-
-RUN if [ "$USE_EDGE" = "true" ]; then \
-      apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
-      npm ci --only=production --ignore-scripts && \
-      npm install --save-exact git+https://github.com/pedroslopez/whatsapp-web.js.git#main && \
-      apt-get purge -y git ca-certificates && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*; \
-    else \
-      npm ci --only=production --ignore-scripts; \
-    fi
-
-# Create the final stage
-FROM base
-
-# Install system dependencies
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-    fonts-freefont-ttf \
-    chromium \
-    ffmpeg && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-# Copy only production dependencies from deps stage
-COPY --from=deps /usr/src/app/node_modules ./node_modules
-COPY --from=deps /usr/src/app/package*.json ./
-
-# Copy application code
-COPY server.js ./
-COPY LICENSE ./
-COPY swagger.json ./
-COPY src/ ./src/
-
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+COPY --from=build /out/wwebjs-whatsmeow /app/wwebjs-whatsmeow
+# whatsmeow.db (credenciais e histórico) fica em SESSIONS_PATH: monte um volume aqui.
+ENV SESSIONS_PATH=/app/sessions PORT=3000
+VOLUME ["/app/sessions"]
 EXPOSE 3000
-
-CMD ["npm", "start"]
+ENTRYPOINT ["/app/wwebjs-whatsmeow"]

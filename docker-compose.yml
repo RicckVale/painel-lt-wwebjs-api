@@ -1,22 +1,16 @@
-# The version property is now optional in modern Docker Compose
-# version: '3.8'
-
-name: wwebjs-api
+# Serviço WhatsApp do Floume (whatsmeow). Produção NÃO usa Docker (PM2 no Server 2, ver README).
+name: wwebjs-whatsmeow
 
 services:
   api:
-    image: avoylenko/wwebjs-api:latest
-    container_name: wwebjs-api
+    build: .
+    container_name: wwebjs-whatsmeow
     restart: always
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
     env_file: .env
+    environment:
+      SESSIONS_PATH: /app/sessions
     volumes:
-      - ./sessions:/usr/src/app/sessions
-    # Optional healthcheck
-    # healthcheck:
-    #   test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
-    #   interval: 30s
-    #   timeout: 10s
-    #   retries: 3
-    #   start_period: 40s
+      # Credenciais do whatsmeow (whatsmeow.db). Não apagar: apagar = parear de novo por QR.
+      - ./sessions:/app/sessions

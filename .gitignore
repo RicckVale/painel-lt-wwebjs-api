@@ -18,3 +18,5 @@ coverage
 # Ignore other unnecessary files
 .DS_Store
 .vscode
+# Binário do serviço Go (scripts/build.sh)
+whatsmeow/bin
