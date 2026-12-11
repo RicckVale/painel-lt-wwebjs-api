@@ -1,6 +1,6 @@
 # Reverse Proxy / Kong Setup Guide
 
-This document provides configuration examples for deploying WWebJS API behind reverse proxies like Kong, Nginx, or other load balancers.
+This document provides configuration examples for deploying the WhatsApp service (whatsmeow, Go) behind reverse proxies like Kong, Nginx, or other load balancers.
 
 ## Environment Variables
 
@@ -91,7 +91,7 @@ version: '3.8'
 
 services:
   wwebjs-api:
-    image: avoylenko/wwebjs-api:latest
+    build: .   # imagem do serviço Go (Dockerfile da raiz)
     container_name: wwebjs-api
     restart: always
     environment:
@@ -103,9 +103,8 @@ services:
       - BASE_WEBHOOK_URL=https://api.yourdomain.com/api/v1/whatsapp/localCallbackExample
       - API_KEY=your_secure_api_key
       - ENABLE_LOCAL_CALLBACK_EXAMPLE=false
-      - ENABLE_SWAGGER_ENDPOINT=true
     volumes:
-      - ./sessions:/usr/src/app/sessions
+      - ./sessions:/app/sessions
     networks:
       - api-network
 

@@ -6,7 +6,7 @@ Welcome to WWebJS API Wrapper! We appreciate your interest in contributing to th
 
 1. Fork the repository.
 2. Clone your forked repository to your local machine.
-3. Install the necessary dependencies by running `npm install`.
+3. Install Go 1.26+ and run `scripts/build.sh --test` (gofmt, vet, tests and build of `whatsmeow/`).
 4. Create a new branch for your contribution.
 
 ## Code Style
@@ -25,7 +25,7 @@ Welcome to WWebJS API Wrapper! We appreciate your interest in contributing to th
 ## Testing
 
 - Write appropriate unit tests for your code.
-- Make sure all existing tests pass.
+- Make sure all existing tests pass (`scripts/build.sh --test`) and the P0 contract test (`node scripts/contract-p0.mjs`).
 - Provide instructions for testing your changes, if necessary.
 
 ## Documentation
