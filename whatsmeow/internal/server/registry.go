@@ -1,0 +1,23 @@
+package server
+
+import (
+	"floume/wwebjs-whatsmeow/internal/handlers/health"
+	sessionhandlers "floume/wwebjs-whatsmeow/internal/handlers/session"
+	"floume/wwebjs-whatsmeow/internal/httpapi"
+)
+
+// Modules é o registro de rotas do serviço. Cada fatia nova entra aqui com UMA linha, sem tocar no
+// servidor nem nos middlewares:
+//
+//	messagehandlers.Routes, // internal/handlers/message
+//	chathandlers.Routes,    // internal/handlers/chat
+//
+// Um módulo é uma função `func(httpapi.Deps) []httpapi.Route`. O servidor aplica, por rota:
+// x-api-key (a menos que Public), validação do sessionId (Session) e rate limit (RateLimit).
+// Rotas de /client, /chat, /groupChat, /message, /contact e /channel usam Session: httpapi.SessionConnected.
+// Hooks de evento e o serializador completo de mensagens são registrados dentro do próprio módulo,
+// por Deps.Sessions.OnEvent e Deps.Sessions.SetSerializer.
+var Modules = []httpapi.Module{
+	health.Routes,
+	sessionhandlers.Routes,
+}
