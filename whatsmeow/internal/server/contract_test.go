@@ -25,29 +25,11 @@ import (
 // contractFile é a tabela de rotas do contrato (seção 1.3): fonte única da lista de rotas.
 const contractFile = "../../../docs/tecnicos/whatsmeow-contrato.md"
 
-// pendingRoutes são as rotas do contrato que nenhum módulo registra ainda (fatia de cliente e sessão:
-// getClassInfo, getState, getWWebVersion e setStatus são P0, usadas pelo api/). A lista só pode diminuir:
-// rota nova registrada sai daqui (o teste avisa), e rota do contrato que sumir do registro quebra o teste.
+// pendingRoutes são as rotas do contrato que nenhum módulo registra com a configuração padrão. Só sobra o
+// /localCallbackExample, que existe apenas com ENABLE_LOCAL_CALLBACK_EXAMPLE=true (igual ao Node). A lista
+// só pode diminuir: rota nova registrada sai daqui (o teste avisa), e rota do contrato que sumir quebra o teste.
 var pendingRoutes = map[string]bool{
-	"POST /localCallbackExample":                        true,
-	"GET /client/getClassInfo/{sessionId}":              true,
-	"GET /client/getState/{sessionId}":                  true,
-	"GET /client/getWWebVersion/{sessionId}":            true,
-	"POST /client/setStatus/{sessionId}":                true,
-	"DELETE /client/deleteProfilePicture/{sessionId}":   true,
-	"POST /client/openChatWindow/{sessionId}":           true,
-	"POST /client/openChatWindowAt/{sessionId}":         true,
-	"POST /client/resetState/{sessionId}":               true,
-	"POST /client/runMethod/{sessionId}":                true,
-	"POST /client/sendPresenceAvailable/{sessionId}":    true,
-	"POST /client/sendPresenceUnavailable/{sessionId}":  true,
-	"POST /client/setAutoDownloadAudio/{sessionId}":     true,
-	"POST /client/setAutoDownloadDocuments/{sessionId}": true,
-	"POST /client/setAutoDownloadPhotos/{sessionId}":    true,
-	"POST /client/setAutoDownloadVideos/{sessionId}":    true,
-	"POST /client/setBackgroundSync/{sessionId}":        true,
-	"POST /client/setDisplayName/{sessionId}":           true,
-	"POST /client/setProfilePicture/{sessionId}":        true,
+	"POST /localCallbackExample": true,
 }
 
 var contractRow = regexp.MustCompile("^\\| P[012] \\| (GET|POST|DELETE|PUT) \\| `([^`]+)` \\|")
