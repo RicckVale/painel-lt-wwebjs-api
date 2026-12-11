@@ -1,5 +1,5 @@
 // Package messages tem as rotas de mensagens: envio, resposta, reação, edição, exclusão, encaminhamento,
-// download de mídia, leitura e estado de digitação (espelho do que messageController.js, parte do
+// download de mídia e estado de digitação (espelho do que messageController.js, parte do
 // clientController.js e do chatController.js fazem no Node). Uma rota por arquivo; a lógica fica em
 // internal/messaging.
 package messages
@@ -26,7 +26,6 @@ type Service interface {
 	Edit(ctx context.Context, sessionID, chatID, messageID, text string) (*serialize.Message, error)
 	Delete(ctx context.Context, sessionID, chatID, messageID string, everyone bool) error
 	Forward(ctx context.Context, sessionID, chatID, messageID, destinationChatID string) (*serialize.Message, error)
-	MarkSeen(ctx context.Context, sessionID, chatID string) error
 	SetChatState(ctx context.Context, sessionID, chatID string, state messaging.ChatState) error
 	Star(ctx context.Context, sessionID, chatID, messageID string, starred bool) error
 	DownloadMedia(ctx context.Context, sessionID, chatID, messageID string) (*messaging.DownloadedMedia, error)
@@ -90,8 +89,9 @@ func RoutesFor(svc Service, log zerolog.Logger, opts Options) []httpapi.Route {
 		h.getContactRoute(),
 		h.getGroupMentionsRoute(),
 	}
-	routes = append(routes, h.sendSeenRoutes()...)
 	routes = append(routes, notSupportedRoutes()...)
+	// /chat/sendSeen e /client/sendSeen ficam no módulo de conversas (internal/handlers/chat), que além do
+	// recibo zera o contador de não lidas da lista. Cada rota é registrada por um módulo só.
 	return routes
 }
 

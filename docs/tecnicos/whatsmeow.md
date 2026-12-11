@@ -4,7 +4,7 @@
 
 Serviço em Go que vai substituir o motor Baileys. Expõe a mesma API HTTP, os mesmos webhooks e o mesmo WebSocket do wwebjs em Node, para o `api/` e o `web/` não mudarem. O contrato (rotas, eventos, mapeamento) está em `whatsmeow-contrato.md`.
 
-Estado em 11/12/2026: **núcleo pronto** (config, sessões, QR, pareamento por código, webhooks, WebSocket, rotas `/ping` e `/session/*`). Mensagens, chats, contatos e grupos são as próximas fatias. O serviço Node continua sendo o de produção até o cutover.
+Estado em 11/12/2026: **núcleo, mensagens, conversas, contatos, grupos e canais prontos** (sem pareamento real testado). Faltam as rotas de cliente e sessão listadas em `pendingRoutes` (`internal/server/contract_test.go`). Quatro delas são P0 e bloqueiam o cutover: `getClassInfo`, `getState`, `getWWebVersion` e `setStatus`. O serviço Node continua sendo o de produção até o cutover.
 
 ## Como compilar e testar
 
@@ -34,6 +34,9 @@ WHATSMEOW_LIVE_TEST=1 go test ./internal/server -run TestLiveSessionQR -v   # fu
 | `internal/httpapi` | tipos de rota, `Deps` e respostas (`SendError`, `SendNotSupported`) | `sendErrorResponse` |
 | `internal/server` | registro de rotas, middlewares, CORS e upgrade de WebSocket | `src/routes.js`, `src/middleware.js`, `src/app.js` |
 | `internal/handlers/health`, `internal/handlers/session` | `/ping`, `/localCallbackExample`, `/session/*` | `healthController.js`, `sessionController.js` |
+| `internal/msgstore`, `internal/messaging`, `internal/serialize`, `internal/media` | motor de mensagens: tabela `wm_messages`, serializador completo, envio, mídia e webhooks de mensagem | `src/baileys/serialize.js`, envio do `client.js` |
+| `internal/chatstore` | lista de conversas e cópia das mensagens para `getChats`/`fetchMessages` (`floume_chats`, `floume_messages`), histórico sob demanda, eventos de conversa e de grupo | `src/baileys/store.js`, `historySync.js` |
+| `internal/handlers/messages`, `chat`, `contact`, `groupchat`, `channel` | rotas de cada área (um pacote por área; `handlers/common` tem o que é comum) | `messageController.js`, `chatController.js`, `contactController.js`, `groupChatController.js`, `channelController.js` e parte do `clientController.js` |
 
 ## Como plugar rotas novas (próximas fatias)
 
@@ -55,6 +58,19 @@ Dentro do módulo, `deps.Sessions` dá acesso ao `Manager`:
 - `Store()` dá a conexão SQLite para as tabelas novas (`chats`, `messages`, `contacts`).
 
 Recurso sem suporte responde com `httpapi.SendNotSupported(w)`: 501 com o texto `not_supported_by_baileys`, que o `api/` já trata. O texto só muda no cutover.
+
+## Quem publica cada webhook
+
+Motor de mensagens e chatstore recebem os mesmos eventos do whatsmeow. Para o CRM não receber nada em dobro, cada webhook tem **um** publicador (ligação em `internal/chatstore/link.go`, feita por `chatstore.For`):
+
+| Webhook | Publicador |
+|---|---|
+| `message`, `message_create` (ao vivo e histórico novo dentro da janela), `message_ack`, `message_reaction`, `message_edit`, `message_revoke_everyone`, `media` | núcleo + motor de mensagens (`internal/messaging`) |
+| `history_ready`, `unread_count`, `chat_archived`, `chat_muted`/`unmuted`, `chat_pinned`/`unpinned`, `group_join`/`leave`/`admin_changed` | `internal/chatstore` |
+
+O chatstore lê as mensagens guardadas com `messaging.Service.StoredSerializer()`, que não grava nem deduplica. Não use o serializador do núcleo (`Service.Message`) para isso: ele esconde id já visto e guarda estado em memória. O que a API envia, edita ou apaga entra no chatstore por `OnOwnMessage`.
+
+Cada rota HTTP é registrada por um módulo só (padrão duplicado derruba a subida). O teste `internal/server/contract_test.go` sobe o registro de produção e confere as 149 rotas do contrato.
 
 ## Sessões
 
@@ -146,5 +162,6 @@ Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_ON
 
 ## Histórico de Modificações Recentes
 
+- 11/12/2026 — conversas, contatos, grupos e canais; integração entre mensagens e chatstore (um publicador por webhook, rotas sem duplicata, fetchMessages com o serializador completo e com os envios da API); teste de cobertura das 149 rotas. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_chats_contatos_grupos_canais.md`
 - 11/12/2026 — núcleo do serviço Go: config, store SQLite, gerenciador de sessões, QR, pareamento por código, webhook, WebSocket, registro de rotas e rotas `/ping` e `/session/*`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`
 - 11/12/2026 — mensagens no serviço Go: serializador completo, webhooks de mensagem/ack/reação/edição/revogação/histórico, envio de todos os tipos, ações de `/message/*`, lido e digitando, download de mídia e tabela `wm_messages`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_mensagens_go.md`

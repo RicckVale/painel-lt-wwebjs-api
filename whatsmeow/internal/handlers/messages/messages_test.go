@@ -152,8 +152,6 @@ func TestRoutesCallTheServiceAndAnswerLikeTheContract(t *testing.T) {
 		{"downloadMedia sem nome", "/message/downloadMedia/loja", ref + `}`,
 			&fakeService{media: &messaging.DownloadedMedia{Mimetype: "image/jpeg", Data: []byte("jpg")}}, "download|loja|5511999990000@c.us|3EB0A1",
 			[]string{`"filename":null`, `"filesize":3`}},
-		{"chat/sendSeen", "/chat/sendSeen/loja", `{"chatId":"5511999990000@c.us"}`, &fakeService{}, "seen|loja|5511999990000@c.us", []string{`{"success":true,"result":true}`}},
-		{"client/sendSeen", "/client/sendSeen/loja", `{"chatId":"5511999990000@c.us"}`, &fakeService{}, "seen|loja|5511999990000@c.us", []string{`{"success":true,"result":true}`}},
 		{"sendStateTyping", "/chat/sendStateTyping/loja", `{"chatId":"5511999990000@c.us"}`, &fakeService{}, "state|loja|5511999990000@c.us|typing", []string{`{"success":true,"result":true}`}},
 		{"sendStateRecording", "/chat/sendStateRecording/loja", `{"chatId":"5511999990000@c.us"}`, &fakeService{}, "state|loja|5511999990000@c.us|recording", []string{`{"success":true,"result":true}`}},
 		{"clearState", "/chat/clearState/loja", `{"chatId":"5511999990000@c.us"}`, &fakeService{}, "state|loja|5511999990000@c.us|clear", []string{`{"success":true,"result":true}`}},
@@ -251,7 +249,6 @@ func TestErrorsFromTheServiceBecomeShortResponses(t *testing.T) {
 		{"/message/delete/loja", ref + `}`},
 		{"/message/forward/loja", ref + `}`},
 		{"/message/downloadMedia/loja", ref + `}`},
-		{"/chat/sendSeen/loja", `{"chatId":"x"}`},
 		{"/chat/sendStateTyping/loja", `{"chatId":"x"}`},
 		{"/message/star/loja", ref + `}`},
 		{"/message/getClassInfo/loja", ref + `}`},
@@ -326,7 +323,7 @@ func TestEveryRouteRequiresKeyAndConnectedSession(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"POST /client/sendMessage/{sessionId}", "POST /client/sendSeen/{sessionId}", "POST /chat/sendSeen/{sessionId}",
+		"POST /client/sendMessage/{sessionId}",
 		"POST /chat/sendStateTyping/{sessionId}", "POST /chat/sendStateRecording/{sessionId}", "POST /chat/clearState/{sessionId}",
 		"POST /message/reply/{sessionId}", "POST /message/react/{sessionId}", "POST /message/edit/{sessionId}", "POST /message/delete/{sessionId}",
 		"POST /message/forward/{sessionId}", "POST /message/downloadMedia/{sessionId}", "POST /message/downloadMediaAsData/{sessionId}",
@@ -340,7 +337,12 @@ func TestEveryRouteRequiresKeyAndConnectedSession(t *testing.T) {
 			t.Errorf("rota do contrato ausente: %s", want)
 		}
 	}
-	if len(routes) != 26 {
-		t.Errorf("rotas = %d, quero 26 (todas as /message do contrato e as 6 de envio, lido e estado)", len(routes))
+	for _, owned := range []string{"POST /client/sendSeen/{sessionId}", "POST /chat/sendSeen/{sessionId}"} {
+		if seen[owned] {
+			t.Errorf("%s é do módulo de conversas: registrar aqui derruba a subida do servidor", owned)
+		}
+	}
+	if len(routes) != 24 {
+		t.Errorf("rotas = %d, quero 24 (todas as /message do contrato e as 4 de envio e estado)", len(routes))
 	}
 }

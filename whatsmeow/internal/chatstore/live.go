@@ -11,6 +11,7 @@ import (
 	waEvents "go.mau.fi/whatsmeow/types/events"
 
 	"floume/wwebjs-whatsmeow/internal/httpapi"
+	"floume/wwebjs-whatsmeow/internal/messaging"
 	"floume/wwebjs-whatsmeow/internal/session"
 )
 
@@ -24,6 +25,7 @@ var (
 // chamam For(deps) e compartilham a mesma instância.
 //
 // Falha ao criar as tabelas derruba a subida: sem elas o serviço responderia listas vazias em silêncio.
+// Também liga o chatstore ao motor de mensagens (Link): um publicador por webhook.
 func For(deps httpapi.Deps) *Service {
 	registryMu.Lock()
 	defer registryMu.Unlock()
@@ -34,6 +36,12 @@ func For(deps httpapi.Deps) *Service {
 	if err != nil {
 		panic("chatstore: " + err.Error())
 	}
+	// O motor de mensagens é um só por Manager (messaging.Shared): quem montar primeiro cria.
+	engine, err := messaging.Shared(deps.Sessions, deps.Log)
+	if err != nil {
+		panic("chatstore: " + err.Error())
+	}
+	Link(svc, engine)
 	deps.Sessions.OnEvent(func(sess *session.Session, evt any) {
 		svc.HandleEvent(liveSession{sess}, evt)
 	})

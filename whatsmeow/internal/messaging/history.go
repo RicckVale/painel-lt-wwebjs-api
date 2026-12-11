@@ -111,7 +111,7 @@ func (s *Service) ProcessHistory(sess *Session, data *waHistorySync.HistorySync)
 		s.publishFreshHistory(sess, recs, fresh)
 	}
 
-	if syncType != waHistorySync.HistorySync_ON_DEMAND {
+	if syncType != waHistorySync.HistorySync_ON_DEMAND && !s.historyReadyOff.Load() {
 		s.collectHistoryReady(sess, syncType.String(), chats, total, data.GetProgress() >= 100)
 	}
 }

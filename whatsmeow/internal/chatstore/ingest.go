@@ -203,32 +203,23 @@ func (s *Service) saveMessage(ctx context.Context, q querier, sessionID, chatID 
 	return known, err
 }
 
-// StoreMessage guarda uma mensagem que não passa pelos eventos do whatsmeow: a que a própria API enviou
-// (SendMessage não gera events.Message). A fatia de mensagens chama isto depois de cada envio, para a
-// mensagem aparecer no fetchMessages e servir de alvo para reply, forward e download.
+// StoreMessage guarda uma mensagem que não passa pelos eventos do whatsmeow: o que a própria API enviou,
+// editou ou apagou (SendMessage não gera events.Message). O motor de mensagens chama isto pelo hook de
+// mensagem própria (ver Link), para o envio aparecer no fetchMessages e a edição ou exclusão valer aqui.
+// Edição e exclusão chegam como ProtocolMessage, igual às que vêm do celular.
 func (s *Service) StoreMessage(ctx context.Context, sessionID string, evt *waEvents.Message) error {
 	sc, err := s.session(sessionID)
 	if err != nil {
 		return err
 	}
-	if evt == nil || evt.Info.ID == "" || !isStoredChat(evt.Info.Chat) {
+	if evt == nil {
 		return nil
 	}
 	stored := *evt
 	if stored.Message == nil && stored.RawMessage != nil {
 		stored.UnwrapRaw()
 	}
-	if !hasContent(stored.Message) {
-		return nil
-	}
-	canonical, chatID := s.canonicalChat(ctx, sc, stored.Info.Chat, messageAlt(stored.Info))
-	fillAlternates(ctx, sc, &stored, canonical)
-	ack := events.AckPending
-	if stored.Info.IsFromMe {
-		ack = events.AckServer
-	}
-	_, err = s.saveMessage(ctx, s.db, sessionID, chatID, &stored, ack)
-	return err
+	return s.onMessage(ctx, sc, &stored)
 }
 
 func (s *Service) onReceipt(ctx context.Context, sc SessionContext, evt *waEvents.Receipt) error {

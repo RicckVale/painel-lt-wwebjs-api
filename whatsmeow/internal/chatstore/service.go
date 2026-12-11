@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -86,6 +87,9 @@ type Service struct {
 	mu         sync.Mutex
 	serializer events.MessageSerializer
 	states     map[string]*sessionState
+
+	// historyMessagesOff: o `message` do histórico sai pelo motor de mensagens (ver Link).
+	historyMessagesOff atomic.Bool
 }
 
 // sessionState é o estado em memória de uma sessão: lote do history_ready, pedidos de histórico e caches.
@@ -149,6 +153,13 @@ func (s *Service) SetSerializer(serializer events.MessageSerializer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.serializer = serializer
+}
+
+// DisableHistoryMessages deixa o webhook `message`/`message_create` das mensagens novas do histórico para
+// outro publicador (o motor de mensagens, que também manda o `media`). O histórico continua gravado aqui
+// e o history_ready continua saindo daqui.
+func (s *Service) DisableHistoryMessages() {
+	s.historyMessagesOff.Store(true)
 }
 
 func (s *Service) currentSerializer() events.MessageSerializer {

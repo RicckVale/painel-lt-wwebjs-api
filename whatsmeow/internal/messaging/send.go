@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -127,6 +128,7 @@ func (s *Service) deliver(ctx context.Context, sess *Session, to types.JID, mess
 	if _, err := s.store.Insert(storeCtx, rec); err != nil {
 		s.log.Error().Err(err).Str("sessionId", sess.ID).Msg("Falha ao guardar a mensagem enviada")
 	}
+	s.notifyOwn(sess, to, src.ID, time.Unix(timestamp, 0), message)
 	msg := serialize.Serialize(src, sess.Context(), events.AckServer)
 	sess.Publish(events.MessageCreate, events.MessageData{Message: msg})
 	sess.Publish(events.MessageAck, events.MessageAckData{Message: msg, Ack: events.AckServer})

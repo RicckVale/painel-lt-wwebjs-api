@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -84,10 +85,17 @@ func (s *Service) Edit(ctx context.Context, sessionID, chatID, messageID, text s
 	}
 	edited := editedContent(rec.Source.Message, text)
 	chat := rec.Source.Chat
-	if _, err := sess.Client.SendMessage(ctx, chat, sess.Client.BuildEdit(chat, types.MessageID(rec.Source.ID), edited)); err != nil {
+	editMessage := sess.Client.BuildEdit(chat, types.MessageID(rec.Source.ID), edited)
+	resp, err := sess.Client.SendMessage(ctx, chat, editMessage)
+	if err != nil {
 		s.log.Error().Err(err).Str("sessionId", sess.ID).Msg("Falha ao editar mensagem")
 		return nil, ErrSendFailed
 	}
+	// O chatstore recebe a edição como o protocolo de edição (sem o envelope EditedMessage).
+	if inner := editMessage.GetEditedMessage().GetMessage(); inner != nil {
+		editMessage = inner
+	}
+	s.notifyOwn(sess, chat, string(resp.ID), s.now(), editMessage)
 	prevBody := serialize.Describe(rec.Source.Message).Body
 	storeCtx, cancel := storeContext()
 	defer cancel()
@@ -138,6 +146,12 @@ func (s *Service) Delete(ctx context.Context, sessionID, chatID, messageID strin
 			s.log.Error().Err(err).Str("sessionId", sess.ID).Msg("Falha ao apagar mensagem do armazenamento")
 			return ErrOperationFailed
 		}
+		// Sai também da cópia do chatstore (fetchMessages). Nada vai ao WhatsApp.
+		local := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_REVOKE.Enum(),
+			Key:  &waCommon.MessageKey{RemoteJID: proto.String(rec.Source.Chat.String()), FromMe: proto.Bool(rec.Source.FromMe), ID: proto.String(rec.Source.ID)},
+		}}
+		s.notifyOwn(sess, rec.Source.Chat, rec.Source.ID, s.now(), local)
 		return nil
 	}
 	chat := rec.Source.Chat
@@ -154,6 +168,7 @@ func (s *Service) Delete(ctx context.Context, sessionID, chatID, messageID strin
 	}
 	src := serialize.Source{ID: string(resp.ID), Chat: chat, Sender: sess.Me.ToNonAD(), RecipientAlt: peerAlt(rec), FromMe: true,
 		Timestamp: s.now().Unix(), Message: message}
+	s.notifyOwn(sess, chat, src.ID, s.now(), message)
 	s.publishRevoke(sess, src, rec, rec.Source.ID)
 	return nil
 }

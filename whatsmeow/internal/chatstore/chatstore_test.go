@@ -1093,3 +1093,92 @@ func TestPendingReadsGroupsBySenderInGroups(t *testing.T) {
 		t.Errorf("contador depois de marcar como lida = %v", chat["unreadCount"])
 	}
 }
+
+// Com o motor de mensagens ligado, o `message` do histórico sai só por ele (com o webhook media); o
+// chatstore continua gravando e publicando o history_ready.
+func TestHistoryMessagesCanBeLeftToTheMessageEngine(t *testing.T) {
+	f := newFixture(t, nil)
+	f.sess.IsConnected = false
+	f.svc.DisableHistoryMessages()
+	f.svc.HandleEvent(f.sess, &waEvents.PairSuccess{})
+	f.svc.HandleEvent(f.sess, historySync(waHistorySync.HistorySync_INITIAL_BOOTSTRAP, &waHistorySync.Conversation{
+		ID: proto.String(maria.String()),
+		Messages: []*waHistorySync.HistorySyncMsg{
+			webMessage("NEW-IN", false, baseTime.Add(-time.Minute), "recente recebida", waWeb.WebMessageInfo_DELIVERY_ACK),
+		},
+	}))
+	if got := append(f.sess.Events(events.Message), f.sess.Events(events.MessageCreate)...); len(got) != 0 {
+		t.Errorf("o chatstore não deveria publicar mensagem do histórico: %v", got)
+	}
+	if got := f.sess.Events(events.HistoryReady); len(got) != 1 {
+		t.Errorf("history_ready = %d; quero 1", len(got))
+	}
+	if got := bodies(f.fetch(t, mariaID, chatstore.FetchOptions{})); !equalStrings(got, []string{"recente recebida"}) {
+		t.Errorf("a mensagem segue guardada para o fetchMessages: %v", got)
+	}
+}
+
+// Edição e exclusão feitas pela API chegam como protocolo pelo StoreMessage.
+func TestStoreMessageAppliesEditAndRevokeFromTheAPI(t *testing.T) {
+	f := newFixture(t, nil)
+	f.sess.IsConnected = false
+	me := f.sess.MeJID
+	for _, evt := range []*waEvents.Message{
+		liveMessage(maria, me, "S1", true, baseTime, text("primeira")),
+		liveMessage(maria, me, "S2", true, baseTime.Add(time.Second), text("segunda")),
+		liveMessage(maria, me, "E1", true, baseTime.Add(2*time.Second), &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), Key: &waCommon.MessageKey{ID: proto.String("S2")}, EditedMessage: text("segunda (editada)"),
+		}}),
+		liveMessage(maria, me, "S1", true, baseTime.Add(3*time.Second), &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{ID: proto.String("S1")},
+		}}),
+	} {
+		if err := f.svc.StoreMessage(ctx, "s1", evt); err != nil {
+			t.Fatalf("StoreMessage(%s): %v", evt.Info.ID, err)
+		}
+	}
+	if got := bodies(f.fetch(t, mariaID, chatstore.FetchOptions{})); !equalStrings(got, []string{"segunda (editada)"}) {
+		t.Errorf("depois de editar e apagar pela API = %v", got)
+	}
+}
+
+type fakeEngine struct {
+	serializer events.MessageSerializer
+	hooks      []func(string, *waEvents.Message)
+	readyOff   bool
+}
+
+func (e *fakeEngine) StoredSerializer() events.MessageSerializer { return e.serializer }
+func (e *fakeEngine) DisableHistoryReady()                       { e.readyOff = true }
+func (e *fakeEngine) OnOwnMessage(hook func(string, *waEvents.Message)) {
+	e.hooks = append(e.hooks, hook)
+}
+
+// Link deixa um publicador por webhook e liga o envio pela API ao store.
+func TestLinkWiresTheMessageEngine(t *testing.T) {
+	f := newFixture(t, nil)
+	f.sess.IsConnected = false
+	engine := &fakeEngine{serializer: events.BasicSerializer{}}
+	chatstore.Link(f.svc, engine)
+	if !engine.readyOff || len(engine.hooks) != 1 {
+		t.Fatalf("Link: readyOff=%v hooks=%d", engine.readyOff, len(engine.hooks))
+	}
+	engine.hooks[0]("s1", liveMessage(maria, f.sess.MeJID, "API1", true, baseTime, text("pela API")))
+	if got := bodies(f.fetch(t, mariaID, chatstore.FetchOptions{})); !equalStrings(got, []string{"pela API"}) {
+		t.Errorf("o envio pela API deveria aparecer no fetchMessages: %v", got)
+	}
+	// Sessão que já saiu da memória: o hook não derruba nada.
+	engine.hooks[0]("outra", liveMessage(maria, f.sess.MeJID, "API2", true, baseTime, text("x")))
+	// O history_ready segue com o chatstore; a mensagem do histórico, não.
+	f.svc.HandleEvent(f.sess, &waEvents.PairSuccess{})
+	f.svc.HandleEvent(f.sess, historySync(waHistorySync.HistorySync_INITIAL_BOOTSTRAP, &waHistorySync.Conversation{
+		ID:       proto.String(maria.String()),
+		Messages: []*waHistorySync.HistorySyncMsg{webMessage("H1", false, baseTime.Add(-time.Minute), "recente", waWeb.WebMessageInfo_DELIVERY_ACK)},
+	}))
+	if got := f.sess.Events(events.Message); len(got) != 0 {
+		t.Errorf("message do histórico publicado pelo chatstore: %v", got)
+	}
+	if got := f.sess.Events(events.HistoryReady); len(got) != 1 {
+		t.Errorf("history_ready = %d; quero 1", len(got))
+	}
+}
