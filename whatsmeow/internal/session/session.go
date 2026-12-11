@@ -431,6 +431,7 @@ func (s *Session) onConnected() {
 			s.log.Debug().Err(err).Msg("Presença inicial não enviada")
 		}
 	}()
+	go s.checkAppStateAfterConnect()
 	// Igual ao wwebjs atual: authenticated e ready saem juntos a cada conexão aberta.
 	s.Publish(events.Authenticated, nil)
 	s.Publish(events.Ready, nil)

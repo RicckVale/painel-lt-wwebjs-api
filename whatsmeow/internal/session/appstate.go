@@ -25,6 +25,10 @@ import (
 // com o servidor nem incomodar o celular.
 const appStateRepairCooldown = 30 * time.Minute
 
+// Espera depois de cada conexão antes de conferir coleções sem versão local. Dá tempo para as chaves
+// de app state chegarem no primeiro pareamento (o whatsmeow faz o fetch inicial quando elas chegam).
+const appStateCheckDelay = time.Minute
+
 type appStateAction int
 
 const (
@@ -127,6 +131,28 @@ func (s *Session) requestAppStateRecovery(name appstate.WAPatchName) {
 	}
 	s.log.Info().Str("collection", string(name)).Str("requestId", string(resp.ID)).
 		Msg("Recuperação do app state pedida ao celular")
+}
+
+// checkAppStateAfterConnect busca as coleções que ficaram sem versão local (ex.: snapshot corrompido
+// numa conexão anterior). Coleção já sincronizada não gera tráfego (onlyIfNotSynced). Uma falha de
+// corrupção aqui cai em onAppStateSyncError, que pede a coleção ao celular.
+func (s *Session) checkAppStateAfterConnect() {
+	select {
+	case <-time.After(appStateCheckDelay):
+	case <-s.ctx.Done():
+		return
+	}
+	for _, name := range appstate.AllPatchNames {
+		if s.dead() || !s.client.IsLoggedIn() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+		err := s.client.FetchAppState(ctx, name, false, true)
+		cancel()
+		if err != nil {
+			s.log.Debug().Err(err).Str("collection", string(name)).Msg("Conferência do app state após conectar falhou")
+		}
+	}
 }
 
 func (s *Session) onAppStateSyncComplete(evt *waEvents.AppStateSyncComplete) {
