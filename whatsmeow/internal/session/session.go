@@ -61,6 +61,9 @@ type Session struct {
 	mapSaved           bool
 	lastInbound        time.Time
 	missingSocketTicks int
+
+	// appState limita as tentativas de reparo do app state corrompido (appstate.go).
+	appState *appStateRepair
 }
 
 func newSession(m *Manager, id string, device *wastore.Device, paired bool) *Session {
@@ -75,6 +78,7 @@ func newSession(m *Manager, id string, device *wastore.Device, paired bool) *Ses
 		qrReady:  make(chan struct{}),
 		state:    StateStarting,
 		mapSaved: paired,
+		appState: newAppStateRepair(appStateRepairCooldown),
 	}
 	if paired {
 		s.state = StateOpening
@@ -266,6 +270,10 @@ func (s *Session) handleEvent(raw any) {
 		s.onMessage(evt)
 	case *waEvents.Receipt:
 		s.onReceipt(evt)
+	case *waEvents.AppStateSyncError:
+		s.onAppStateSyncError(evt)
+	case *waEvents.AppStateSyncComplete:
+		s.onAppStateSyncComplete(evt)
 	}
 	for _, hook := range s.mgr.currentHooks() {
 		hook(s, raw)
