@@ -3,6 +3,7 @@ package server
 import (
 	chathandlers "floume/wwebjs-whatsmeow/internal/handlers/chat"
 	contacthandlers "floume/wwebjs-whatsmeow/internal/handlers/contact"
+	groupchathandlers "floume/wwebjs-whatsmeow/internal/handlers/groupchat"
 	"floume/wwebjs-whatsmeow/internal/handlers/health"
 	sessionhandlers "floume/wwebjs-whatsmeow/internal/handlers/session"
 	"floume/wwebjs-whatsmeow/internal/httpapi"
@@ -22,6 +23,7 @@ import (
 var Modules = []httpapi.Module{
 	health.Routes,
 	sessionhandlers.Routes,
-	chathandlers.Routes, // /chat/* e as rotas de conversa de /client/*
-	contacthandlers.Routes, // /contact/* e as rotas de contato de /client/*
+	chathandlers.Routes,      // /chat/* e as rotas de conversa de /client/*
+	contacthandlers.Routes,   // /contact/* e as rotas de contato de /client/*
+	groupchathandlers.Routes, // /groupChat/*, criar grupo e convites
 }
