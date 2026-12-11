@@ -1,0 +1,5 @@
+# binário gerado por go build
+/bin/
+*.db
+*.db-shm
+*.db-wal
