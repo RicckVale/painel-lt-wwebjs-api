@@ -95,7 +95,12 @@ func RoutesFor(backend Backend, store *chatstore.Service, opts common.Options) [
 		route(post, "/chat/markUnread", h.onChat(h.markUnread(true))),
 		route(post, "/chat/clearMessages", h.onChat(h.clearMessages)),
 		route(post, "/chat/delete", h.onChat(h.deleteChat)),
-		// Etiquetas (WhatsApp Business) e runMethod seguem sem suporte, como no Baileys.
+		// Etiquetas (WhatsApp Business) e runMethod seguem sem suporte, como no Baileys (o api/ já trata o 501).
+		route(post, "/client/getLabels", common.NotSupported),
+		route(post, "/client/getLabelById", common.NotSupported),
+		route(post, "/client/getChatLabels", common.NotSupported),
+		route(post, "/client/getChatsByLabelId", common.NotSupported),
+		route(post, "/client/addOrRemoveLabels", common.NotSupported),
 		route(post, "/chat/getLabels", common.NotSupported),
 		route(post, "/chat/changeLabels", common.NotSupported),
 		route(post, "/chat/runMethod", common.NotSupported),

@@ -503,7 +503,7 @@ func TestSyncHistoryRoute(t *testing.T) {
 
 func TestLabelsAndRunMethodAreNotSupported(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/chat/getLabels", "/chat/changeLabels", "/chat/runMethod"} {
+	for _, path := range []string{"/chat/getLabels", "/chat/changeLabels", "/chat/runMethod", "/client/getLabels", "/client/getLabelById", "/client/getChatLabels", "/client/getChatsByLabelId", "/client/addOrRemoveLabels"} {
 		status, body := f.post(path, `{"chatId":"`+mariaID+`"}`)
 		wantError(t, status, body, http.StatusNotImplemented, "not_supported_by_baileys")
 		if body["message"] != "not_supported_by_baileys" {
