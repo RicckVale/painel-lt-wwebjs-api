@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -112,6 +113,11 @@ type Service struct {
 
 	// async roda trabalho em segundo plano; os testes trocam por execução direta.
 	async func(func())
+
+	// Integração com o chatstore (integration.go).
+	hooksMu         sync.Mutex
+	ownHooks        []func(sessionID string, evt *waEvents.Message)
+	historyReadyOff atomic.Bool
 }
 
 // New cria o motor.

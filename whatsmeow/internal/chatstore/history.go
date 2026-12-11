@@ -289,7 +289,7 @@ func withinWebhookWindow(maxAgeSeconds int, ts, now time.Time) bool {
 // lead scoring); o restante do histórico chega ao CRM pelo fetchMessages.
 func (s *Service) publishHistoryMessages(sc SessionContext, fresh []*waEvents.Message) {
 	maxAge := s.cfg.HistoryWebhookMaxAgeSeconds
-	if maxAge == 0 || len(fresh) == 0 {
+	if maxAge == 0 || len(fresh) == 0 || s.historyMessagesOff.Load() {
 		return
 	}
 	now := s.now()
