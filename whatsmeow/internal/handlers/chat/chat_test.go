@@ -38,18 +38,11 @@ type readCall struct {
 	sender types.JID
 }
 
-type presenceCall struct {
-	jid   types.JID
-	state types.ChatPresence
-	media types.ChatPresenceMedia
-}
-
 // fakeWA grava o que seria enviado ao WhatsApp.
 type fakeWA struct {
-	patches   []appstate.PatchInfo
-	reads     []readCall
-	presences []presenceCall
-	err       error
+	patches []appstate.PatchInfo
+	reads   []readCall
+	err     error
 }
 
 func (f *fakeWA) SendAppState(_ context.Context, patch appstate.PatchInfo) error {
@@ -65,14 +58,6 @@ func (f *fakeWA) MarkRead(_ context.Context, ids []types.MessageID, _ time.Time,
 		return f.err
 	}
 	f.reads = append(f.reads, readCall{ids: ids, chat: chat, sender: sender})
-	return nil
-}
-
-func (f *fakeWA) SendChatPresence(_ context.Context, jid types.JID, state types.ChatPresence, media types.ChatPresenceMedia) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.presences = append(f.presences, presenceCall{jid: jid, state: state, media: media})
 	return nil
 }
 
@@ -174,7 +159,7 @@ func TestChatLookupErrorsFollowTheNodeContract(t *testing.T) {
 	status, body := f.post("/client/getChatById", `{"chatId":"isto não é um chat"}`)
 	wantError(t, status, body, http.StatusInternalServerError, "Chat not found")
 	// /chat/*: 404 "Chat not Found".
-	for _, path := range []string{"/chat/getClassInfo", "/chat/fetchMessages", "/chat/getContact", "/chat/sendSeen", "/chat/delete", "/chat/clearMessages", "/chat/sendStateTyping"} {
+	for _, path := range []string{"/chat/getClassInfo", "/chat/fetchMessages", "/chat/getContact", "/chat/sendSeen", "/chat/delete", "/chat/clearMessages"} {
 		status, body = f.post(path, `{"chatId":""}`)
 		wantError(t, status, body, http.StatusNotFound, "Chat not Found")
 	}
@@ -405,29 +390,6 @@ func TestSendSeenMarksUnreadMessagesPerSender(t *testing.T) {
 	}
 }
 
-func TestPresenceRoutes(t *testing.T) {
-	f := newFixture(t)
-	for _, path := range []string{"/chat/sendStateTyping", "/chat/sendStateRecording", "/chat/clearState"} {
-		status, body := f.post(path, `{"chatId":"`+mariaID+`"}`)
-		if status != http.StatusOK || body["result"] != true {
-			t.Fatalf("%s = %d %v", path, status, body)
-		}
-	}
-	want := []presenceCall{
-		{maria, types.ChatPresenceComposing, types.ChatPresenceMediaText},
-		{maria, types.ChatPresenceComposing, types.ChatPresenceMediaAudio},
-		{maria, types.ChatPresencePaused, types.ChatPresenceMediaText},
-	}
-	if len(f.wa.presences) != len(want) {
-		t.Fatalf("presenças = %+v", f.wa.presences)
-	}
-	for i := range want {
-		if f.wa.presences[i] != want[i] {
-			t.Errorf("presença %d = %+v; esperado %+v", i, f.wa.presences[i], want[i])
-		}
-	}
-}
-
 func TestLIDChatUsesPhoneWhenMappingIsKnown(t *testing.T) {
 	f := newFixture(t)
 	f.sess.MapLID(mariaLID, maria)
@@ -456,7 +418,6 @@ func TestWhatsAppFailureReturnsShortCodeAndKeepsStore(t *testing.T) {
 		"/client/sendSeen":       "chat_send_seen_failed",
 		"/chat/delete":           "chat_delete_failed",
 		"/chat/clearMessages":    "chat_clear_failed",
-		"/chat/sendStateTyping":  "chat_typing_failed",
 	}
 	for path, code := range cases {
 		status, body := f.post(path, `{"chatId":"`+mariaID+`"}`)

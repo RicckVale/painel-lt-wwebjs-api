@@ -2,6 +2,10 @@
 // clientController.js (/client/getChats, getChatById, archiveChat, pinChat, muteChat, markChatUnread,
 // sendSeen, syncHistory, searchMessages). Lista e mensagens vêm do chatstore; arquivar, fixar, silenciar,
 // marcar como não lida, limpar e apagar são patches de app-state do whatsmeow.
+//
+// Digitando, gravando e clearState ficam no módulo de mensagens (internal/handlers/messages): cada rota
+// é registrada por um módulo só, senão o servidor não sobe. O sendSeen fica aqui porque, além do recibo,
+// zera o contador de não lidas da lista de conversas.
 package chat
 
 import (
@@ -26,7 +30,6 @@ import (
 type WA interface {
 	SendAppState(ctx context.Context, patch appstate.PatchInfo) error
 	MarkRead(ctx context.Context, ids []types.MessageID, timestamp time.Time, chat, sender types.JID, receiptTypeExtra ...types.ReceiptType) error
-	SendChatPresence(ctx context.Context, jid types.JID, state types.ChatPresence, media types.ChatPresenceMedia) error
 }
 
 // Backend devolve o cliente WhatsApp da sessão.
@@ -92,9 +95,6 @@ func RoutesFor(backend Backend, store *chatstore.Service, opts common.Options) [
 		route(post, "/chat/markUnread", h.onChat(h.markUnread(true))),
 		route(post, "/chat/clearMessages", h.onChat(h.clearMessages)),
 		route(post, "/chat/delete", h.onChat(h.deleteChat)),
-		route(post, "/chat/sendStateTyping", h.onChat(h.presence(types.ChatPresenceComposing, types.ChatPresenceMediaText, "chat_typing_failed"))),
-		route(post, "/chat/sendStateRecording", h.onChat(h.presence(types.ChatPresenceComposing, types.ChatPresenceMediaAudio, "chat_recording_failed"))),
-		route(post, "/chat/clearState", h.onChat(h.presence(types.ChatPresencePaused, types.ChatPresenceMediaText, "chat_clear_state_failed"))),
 		// Etiquetas (WhatsApp Business) e runMethod seguem sem suporte, como no Baileys.
 		route(post, "/chat/getLabels", common.NotSupported),
 		route(post, "/chat/changeLabels", common.NotSupported),
@@ -485,14 +485,4 @@ func (h *handlers) sendSeen(ctx context.Context, w http.ResponseWriter, t target
 	}
 	common.OK(w, "result", true)
 	return "", nil
-}
-
-func (h *handlers) presence(state types.ChatPresence, media types.ChatPresenceMedia, failCode string) action {
-	return func(ctx context.Context, w http.ResponseWriter, t target) (string, error) {
-		if err := t.wa.SendChatPresence(ctx, t.jid, state, media); err != nil {
-			return failCode, err
-		}
-		common.OK(w, "result", true)
-		return "", nil
-	}
 }

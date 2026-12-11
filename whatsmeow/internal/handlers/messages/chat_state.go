@@ -7,6 +7,10 @@ import (
 	"floume/wwebjs-whatsmeow/internal/messaging"
 )
 
+type chatBody struct {
+	ChatID string `json:"chatId"`
+}
+
 // chatState é o corpo comum das três rotas de estado da conversa (digitando, gravando, limpar).
 func (h *handler) chatState(state messaging.ChatState) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
