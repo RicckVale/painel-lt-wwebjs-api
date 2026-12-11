@@ -1,12 +1,67 @@
-# Módulo: Sessions (src/sessions.js)
+# Módulo: Sessions (whatsmeow/internal/session)
 
 ## Visão Geral
+
+Ciclo de vida das sessões WhatsApp: criação, QR, pareamento, parada, logout, reconexão, limpeza e restauração no boot.
+
+Desde 11/12/2026 o motor é o **whatsmeow** (Go), serviço em `whatsmeow/` e único motor do repositório. O Baileys (`src/sessions.js`, `src/baileys/`) foi removido. O contrato HTTP e os webhooks não mudaram. Detalhes do serviço em `whatsmeow.md`, contrato em `whatsmeow-contrato.md` e deploy em `deploy-producao.md`.
+
+## Armazenamento
+
+- `<SESSIONS_PATH>/whatsmeow.db` (SQLite, driver sem CGO): o sqlstore do whatsmeow (um device por sessão), a tabela `session_map (session_id, jid, …)` que liga o `sessionId` do Floume ao device, e as tabelas de mensagens e conversas (`wm_messages`, `floume_chats`, `floume_messages`).
+- `session_map` só ganha linha depois do pareamento (`PairSuccess`). Sessão que nunca pareou não sobrevive ao restart.
+- `<SESSIONS_PATH>/baileys-<id>/` (Baileys) e `session-<id>/` (Chrome): **não são lidos nem apagados.** Ficam até o fim da estabilização para o rollback.
+
+## Estados (`GET /session/status/:id`)
+
+| Estado | Quando |
+|---|---|
+| `STARTING` | sem pareamento, conectando, ainda sem QR |
+| `UNPAIRED` | QR disponível, ou sessão encerrada por logout ou bloqueio |
+| `OPENING` | pareada, conectando ou reconectando |
+| `CONNECTED` | pronta (`{success:true, state:"CONNECTED", message:"session_connected"}`) |
+| `CONFLICT` | outra conexão assumiu a mesma credencial |
+
+Sessão ausente: `{success:false, state:null, message:"session_not_found"}`. Qualquer estado fora de `CONNECTED`: `message:"session_not_connected"`. `GET /client/getState/:id` devolve o mesmo estado e responde 404 `session_not_found` quando a sessão não está em memória.
+
+## Operações (`Manager`, `internal/session/manager.go`)
+
+- **start**: responde na hora (`202 session_initialization_started`) e conecta em segundo plano. Sessão em memória responde `session_initialization_in_progress` ou `200 session_already_connected`. Sessão morta (logout, conflito, bloqueio) é descartada e recriada.
+- **QR**: o primeiro vale 60 s e os seguintes 20 s. Cada troca publica o webhook `qr`. Quando a lista acaba, a sessão reconecta e gera outros, até parear ou ser encerrada. O texto é a URL `https://wa.me/settings/linked_devices#…`, que o `api/` trata como opaca.
+- **Código de pareamento**: `POST /session/requestPairingCode/:id` espera o primeiro QR (até 20 s) e chama `PairPhone` com o perfil `Chrome (Mac OS)`.
+- **stop / restart / SIGTERM**: desconectam sem logout. A credencial fica no banco e volta sem QR.
+- **terminate**: sessão conectada faz `Logout` no WhatsApp. Se o logout falhar, nada é apagado e a rota responde 500 (`session_terminate_failed`). Sem sessão em memória, apaga só a credencial salva e responde `session_not_found_auth_removed`.
+- **terminateInactive / terminateAll**: mesma regra do Node. Preserva conectadas, pareadas reconectando e credenciais pareadas sem sessão em memória.
+- **restore**: com `AUTO_START_SESSIONS`, sobe no boot toda linha do `session_map`.
+- **Reconexão**: usa a do whatsmeow (espera de `falhas × 2 s`, teto de 30 s). Depois de 3 falhas seguidas sai um `disconnected` `CONNECTION_LOST`, uma vez por queda.
+- **Watchdog**: sessão pareada sem socket por duas rodadas de `BAILEYS_PROBE_INTERVAL_MS` reconecta. Sessão conectada sem mensagem nem recibo por `BAILEYS_INBOUND_SILENCE_MS` reinicia a conexão. Keep-alive sem resposta `BAILEYS_PROBE_MAX_FAILURES` vezes seguidas também reinicia.
+- **Histórico**: mensagem de histórico só vira webhook `message` se o id for novo e estiver dentro de `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`. O resto chega ao CRM pelo `fetchMessages`. Sem pareamento, não se pede histórico completo.
+
+## Eventos de sessão
+
+| Evento do whatsmeow | Webhook |
+|---|---|
+| `Connected` | `change_state` (`CONNECTED`), `authenticated`, `ready` |
+| `LoggedOut` 401 | `disconnected` `LOGOUT` (device apagado; o próximo start gera QR) |
+| `LoggedOut` 403/406, `TemporaryBan`, `ConnectFailure` não temporário | `auth_failure` + `disconnected` `FORBIDDEN` |
+| `ClientOutdated` | `auth_failure` + `disconnected` `MULTIDEVICE_MISMATCH` |
+| `StreamReplaced` | `disconnected` `CONFLICT` |
+
+## Cutover e repareamento
+
+As credenciais do Baileys não migram: no cutover, todos os números leem o QR de novo. O procedimento (backup, troca do PM2, repareamento, limite de 15 min do QR no `api/` e rollback por tag) está em `deploy-producao.md`.
+
+## Legado: motor Baileys (removido em 11/12/2026)
+
+Registro de como o motor anterior funcionava. O código está na tag de rollback (`pre-whatsmeow-AAAAMMDD`) e no histórico do git. Várias lições valem também para o whatsmeow: presença `available` para receber mensagens no aparelho companheiro, janela do webhook de histórico e watchdog de socket mudo.
+
+### Visão Geral
 
 Módulo responsável pelo ciclo de vida das sessões WhatsApp: criação, parada, logout, reconexão e limpeza.
 
 Desde 24/11/2026 o motor é **Baileys** (`@whiskeysockets/baileys`, WebSocket direto com o WhatsApp), sem Chrome/Puppeteer. A camada `src/baileys/` expõe um `BaileysClient` com a mesma interface do `Client` do whatsapp-web.js. Por isso os controllers e o contrato HTTP/webhook usado pelo Floume continuam iguais.
 
-## Estruturas de Dados
+### Estruturas de Dados
 
 | Estrutura | Tipo | Finalidade |
 |-----------|------|------------|
@@ -15,20 +70,20 @@ Desde 24/11/2026 o motor é **Baileys** (`@whiskeysockets/baileys`, WebSocket di
 | `client.qr` | `string \| null` | Último QR emitido pelo `connection.update`, lido por `GET /session/qr/:id` |
 | `client.store` | `SessionStore` | Chats, contatos, mensagens recentes e mapa LID → telefone, persistido em `floume-store.json` |
 
-## Pastas
+### Pastas
 
 - `<SESSIONS_PATH>/baileys-<sessionId>/`: credencial do Baileys (`useMultiFileAuthState`: `creds.json` e chaves) e `floume-store.json`.
 - `<SESSIONS_PATH>/session-<sessionId>/`: perfil Chrome/LocalAuth da versão antiga. **Não é lido nem apagado.** Não migra para o Baileys: a sessão precisa de QR novo.
 
-## Funções Principais
+### Funções Principais
 
-### `setupSession(sessionId)`
+#### `setupSession(sessionId)`
 
 - Cria o `BaileysClient`, põe no `Map` na hora e roda `initialize()` em segundo plano (`useMultiFileAuthState` e depois `makeWASocket`). Não espera QR nem conexão.
 - Se a sessão já existe e está viva, devolve `alreadyExists`. O controller responde `202 session_initialization_in_progress`, ou `200 session_already_connected` se já estiver conectada.
 - Se a sessão existente está em estado terminal (logout, conflito, `forbidden`), ela é descartada e recriada.
 
-### `validateSession(sessionId)`
+#### `validateSession(sessionId)`
 
 - Sessão ausente: `session_not_found`.
 - Sessão conectada: `{ success: true, state: 'CONNECTED', message: 'session_connected' }`.
@@ -38,25 +93,25 @@ Desde 24/11/2026 o motor é **Baileys** (`@whiskeysockets/baileys`, WebSocket di
   - `OPENING`: reconectando
   - `CONFLICT`
 
-### `destroySession` (stop) / `reloadSession` (restart)
+#### `destroySession` (stop) / `reloadSession` (restart)
 
 Encerram o socket sem logout. A credencial continua na pasta e o restart reconecta sem QR.
 
-### `deleteSession` (terminate)
+#### `deleteSession` (terminate)
 
 Faz logout se a sessão estiver conectada, encerra o socket e remove **só** `baileys-<id>`.
 
-### `flushSessions(deleteOnlyInactive)`
+#### `flushSessions(deleteOnlyInactive)`
 
 - `terminateInactive` remove sessões não conectadas e pastas `baileys-*` órfãs que nunca parearam.
 - Preserva a credencial de sessão pareada que está reconectando (`STARTING`/`OPENING`) e a de pasta pareada sem sessão em memória.
 - `terminateAll` remove tudo.
 
-### `restoreSessions()`
+#### `restoreSessions()`
 
 No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session-*` só geram um aviso.
 
-## Sincronização de histórico
+### Sincronização de histórico
 
 - **Perfil sempre Chrome.** Todo socket sobe com o perfil de cliente web `Browsers.macOS('Chrome')`, que é o padrão da doc do Baileys (socket-config) e anuncia `webSubPlatform` WEB_BROWSER. O ramo que trocava para `Desktop` foi removido em 29/11.
 - **`markOnlineOnConnect: true` (desde 06/12):** todo socket envia presença `available` no `open`; com `false` (`unavailable`), o WhatsApp deixa a notificação apenas no celular e o companion não recebe `messages.upsert` nem o histórico.
@@ -87,7 +142,7 @@ No boot, sobe as pastas `baileys-*` com `creds.json` registrado. Pastas `session
 - `POST /client/setBackgroundSync/:sessionId { flag }` **existe e não é 501**. Ele só liga (`true`) ou desliga (`false`) o `syncFullHistory` das próximas conexões da sessão pareada, sem apagar o store. O padrão é ligado (`BAILEYS_SYNC_FULL_HISTORY`). O perfil é sempre Chrome.
 - `fetchMessages`, se o store do chat tem menos mensagens que o `limit`, espera o `fetchMessageHistory` até `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS` (15 s) e só então responde. Isso não depende de `syncFullHistory`. Sem mensagem antiga para usar de chave, devolve o que já tem, sem 500. `getProfilePicUrl` aceita `@c.us`, `@s.whatsapp.net` e `@lid`.
 
-## Reconexão
+### Reconexão
 
 O log de queda (`Conexão Baileys fechada; reconectando` ou `Conexão Baileys encerrada sem reconexão`) traz `code`, a `reason` (message do Boom/erro, sem credencial e sem QR) e o `syncFullHistory` do socket que caiu.
 
@@ -102,7 +157,7 @@ O log de queda (`Conexão Baileys fechada; reconectando` ou `Conexão Baileys en
 
 `stream:error` de ack de status (`<ack class="status"/>`, vindo a cada ~50 min) não é queda: o Baileys o trataria como `badSession` 500 e reconectaria, recomeçando o histórico. O client o ignora (só loga `stream:error de ack ignorado`); conflict, 401, 515, restart required e ack com `code` continuam pelo `end()` do Baileys.
 
-### Watchdog da sessão conectada (socket mudo)
+#### Watchdog da sessão conectada (socket mudo)
 
 Uma conexão TCP meio-aberta deixa o ws em OPEN sem que o Baileys emita `close`, e a sessão para de receber mensagens. No Baileys 7.0.0-rc14, o keep-alive (`startKeepAliveRequest`) só chama `end()` quando nenhum frame chega do servidor. Quando o ping estoura o timeout, ele só registra o erro em log.
 
@@ -114,7 +169,7 @@ Uma conexão TCP meio-aberta deixa o ws em OPEN sem que o Baileys emita `close`,
 - O timer não usa `unref`. Ele é limpo no `close`, no `_connect` e no `destroy`.
 - **Período offline:** a sessão pareada pede o histórico ao celular (`syncFullHistory`). O lote de blocos após o `open` vira um único `history_ready` (ver "Lote de sessão já pareada" em Sincronização de histórico), e o CRM puxa o buraco pelo `fetchMessages`. O teto de 900 s do webhook `message` não muda.
 
-## Rotas sem equivalente no Baileys
+### Rotas sem equivalente no Baileys
 
 Respondem `501` com `{ success: false, error: 'not_supported_by_baileys', message: 'not_supported_by_baileys' }`:
 
@@ -127,11 +182,13 @@ Respondem `501` com `{ success: false, error: 'not_supported_by_baileys', messag
 
 O mapeamento acontece em `utils.sendErrorResponse`: a message `not_supported_by_baileys` vira status 501.
 
-## Graceful Shutdown (server.js)
+### Graceful Shutdown (server.js)
 
 `SIGTERM`/`SIGINT`, enviados pelo PM2 no restart, chamam `destroyAllSessions()`. Ele encerra cada socket sem logout e grava o store. A limpeza de Chrome órfão no boot (`browserOrphans.js`) continua ativa só para processos deixados pela versão antiga.
 
 ## Histórico de Modificações Recentes
+
+- 11/12/2026 — cutover para o whatsmeow: o Baileys sai do repositório, o serviço Go vira o único motor (PM2 `crm-wwebjs-api` aponta para o binário) e este documento passa a descrever as sessões do Go. O conteúdo do Baileys foi para "Legado". Ver `../2026/12/semana-50/11122026_implementacao_cutover_whatsmeow.md` e `deploy-producao.md`
 
 - 11/12/2026 — núcleo do serviço Go sobre whatsmeow em `whatsmeow/` (sessões, QR, pareamento por código, webhooks, WebSocket, rotas `/session/*`); o motor de produção continua sendo o Baileys até o cutover. Doc técnico em `whatsmeow.md`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`
 

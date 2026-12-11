@@ -4,20 +4,20 @@
 
 Serviço em Go que vai substituir o motor Baileys. Expõe a mesma API HTTP, os mesmos webhooks e o mesmo WebSocket do wwebjs em Node, para o `api/` e o `web/` não mudarem. O contrato (rotas, eventos, mapeamento) está em `whatsmeow-contrato.md`.
 
-Estado em 11/12/2026: **núcleo, mensagens, conversas, contatos, grupos e canais prontos** (sem pareamento real testado). Faltam as rotas de cliente e sessão listadas em `pendingRoutes` (`internal/server/contract_test.go`). Quatro delas são P0 e bloqueiam o cutover: `getClassInfo`, `getState`, `getWWebVersion` e `setStatus`. O serviço Node continua sendo o de produção até o cutover.
+Estado em 11/12/2026: **único motor do repositório** (cutover). As 149 rotas do contrato estão registradas; `/localCallbackExample` só existe com `ENABLE_LOCAL_CALLBACK_EXAMPLE=true`, como no Node. O Baileys foi removido. Deploy, repareamento por QR e rollback ficam em `deploy-producao.md`. Pareamento real com celular ainda não foi testado.
 
 ## Como compilar e testar
 
 Módulo próprio em `whatsmeow/` (`go.mod` com `go 1.26.0`, o mínimo exigido pelo whatsmeow). Não usa CGO.
 
 ```
-cd whatsmeow
-go test ./...                                   # testes sem rede
-go build -o bin/wwebjs-whatsmeow ./cmd/server   # binário (bin/ está no .gitignore)
+scripts/build.sh --test                         # gofmt, vet, testes e bin/wwebjs-whatsmeow (na raiz do repo)
+node scripts/contract-p0.mjs [--live]           # contrato das 61 rotas P0 contra o binário
+cd whatsmeow && go test ./...                   # testes sem rede
 WHATSMEOW_LIVE_TEST=1 go test ./internal/server -run TestLiveSessionQR -v   # fumaça com rede, sem parear
 ```
 
-**Go não está instalado no Server 2.** Esta fatia usou um toolchain oficial (go1.27.5) baixado numa pasta temporária do terminal, que some com ele. Para o QA, o build e a produção é preciso instalar Go 1.26 ou superior no servidor.
+**Go não está instalado no Server 2.** As fatias usaram um toolchain oficial (go1.27.5) baixado numa pasta temporária do terminal. A instalação no servidor está em `deploy-producao.md`.
 
 ## Pacotes
 
@@ -36,6 +36,7 @@ WHATSMEOW_LIVE_TEST=1 go test ./internal/server -run TestLiveSessionQR -v   # fu
 | `internal/handlers/health`, `internal/handlers/session` | `/ping`, `/localCallbackExample`, `/session/*` | `healthController.js`, `sessionController.js` |
 | `internal/msgstore`, `internal/messaging`, `internal/serialize`, `internal/media` | motor de mensagens: tabela `wm_messages`, serializador completo, envio, mídia e webhooks de mensagem | `src/baileys/serialize.js`, envio do `client.js` |
 | `internal/chatstore` | lista de conversas e cópia das mensagens para `getChats`/`fetchMessages` (`floume_chats`, `floume_messages`), histórico sob demanda, eventos de conversa e de grupo | `src/baileys/store.js`, `historySync.js` |
+| `internal/handlers/client` | conta e conexão em `/client/*`: `getClassInfo`, `getState`, `getWWebVersion`, `setStatus`, `setDisplayName`, foto de perfil, presença; 501 no que não tem equivalente | parte do `clientController.js` |
 | `internal/handlers/messages`, `chat`, `contact`, `groupchat`, `channel` | rotas de cada área (um pacote por área; `handlers/common` tem o que é comum) | `messageController.js`, `chatController.js`, `contactController.js`, `groupChatController.js`, `channelController.js` e parte do `clientController.js` |
 
 ## Como plugar rotas novas (próximas fatias)
@@ -57,7 +58,22 @@ Dentro do módulo, `deps.Sessions` dá acesso ao `Manager`:
 - `Publisher()` e `Session.Publish(dataType, data)` enviam eventos ao webhook e ao WebSocket.
 - `Store()` dá a conexão SQLite para as tabelas novas (`chats`, `messages`, `contacts`).
 
-Recurso sem suporte responde com `httpapi.SendNotSupported(w)`: 501 com o texto `not_supported_by_baileys`, que o `api/` já trata. O texto só muda no cutover.
+Recurso sem suporte responde com `httpapi.SendNotSupported(w)`: 501 com o texto `not_supported_by_baileys`. **Decisão do cutover: o texto fica**, mesmo sem Baileys. O `api/` não lê esse texto (trata qualquer erro HTTP como falha), mas ele é contrato público da API e trocar não traz ganho.
+
+## Conta e conexão (`internal/handlers/client`)
+
+| Rota | Resposta | Origem no whatsmeow |
+|---|---|---|
+| `GET /client/getClassInfo/:id` | `{success, sessionInfo:{pushname, wid, me, lid, platform, engine:"whatsmeow"}}` | `Store.PushName` (ou `BusinessName`), `Store.ID`, `Store.GetLID()`, `Store.Platform` |
+| `GET /client/getState/:id` | `{success, state}` com o estado da sessão; sessão fora da memória responde 404 `session_not_found` (o Node estourava 500) | `Session.State()` |
+| `GET /client/getWWebVersion/:id` | `{success, result:"2.3000.x"}`: versão do protocolo que o whatsmeow anuncia (vem do `go.mod`) | `store.GetWAVersion()` |
+| `POST /client/setStatus/:id` | `{success:true}` | `SetStatusMessage` |
+| `POST /client/setDisplayName/:id` | `{success, result:true}`; nome vazio responde 400 | app-state `BuildSettingPushName` |
+| `POST /client/setProfilePicture/:id`, `DELETE /client/deleteProfilePicture/:id` | `{success, result:true}`; só JPEG (conferido pelo conteúdo, 400 fora disso) | `SetGroupPhoto` com JID vazio (foto da própria conta) |
+| `POST /client/sendPresenceAvailable/:id`, `sendPresenceUnavailable` | `{success:true}` | `SendPresence` |
+| `setAutoDownload*`, `openChatWindow*`, `resetState`, `runMethod`, `setBackgroundSync` | 501 | sem equivalente |
+
+`setBackgroundSync` respondia 200 no Baileys (ligava o `syncFullHistory` das próximas conexões). No Go é 501: o histórico completo segue a regra fixa (só depois do pareamento). O `api/` não chama essa rota.
 
 ## Quem publica cada webhook
 
@@ -161,6 +177,8 @@ Aplicadas pela fatia de mensagens: `BAILEYS_HISTORY_READY_DEBOUNCE_MS`, `BAILEYS
 Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS`, `BAILEYS_STORE_PERSIST_MESSAGES_PER_CHAT` e os demais `BAILEYS_STORE_*`, `BAILEYS_SYNC_FULL_HISTORY`, `BAILEYS_KEEP_ALIVE_INTERVAL_MS`, `BAILEYS_CONNECT_TIMEOUT_MS`, `BAILEYS_PROBE_TIMEOUT_MS`, `ENABLE_SWAGGER_ENDPOINT`. O keep-alive do whatsmeow é fixo (ping a cada 20 a 30 s).
 
 ## Histórico de Modificações Recentes
+
+- 11/12/2026 — cutover: rotas de conta em `/client` (as quatro P0 que faltavam: `getClassInfo`, `getState`, `getWWebVersion`, `setStatus`), teste de contrato P0 (`scripts/contract-p0.mjs`), remoção do Baileys e do servidor Node, Dockerfile/compose/PM2/CI para o binário e procedimento de produção em `deploy-producao.md`. Ver `../2026/12/semana-50/11122026_implementacao_cutover_whatsmeow.md`
 
 - 11/12/2026 — conversas, contatos, grupos e canais; integração entre mensagens e chatstore (um publicador por webhook, rotas sem duplicata, fetchMessages com o serializador completo e com os envios da API); teste de cobertura das 149 rotas. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_chats_contatos_grupos_canais.md`
 - 11/12/2026 — núcleo do serviço Go: config, store SQLite, gerenciador de sessões, QR, pareamento por código, webhook, WebSocket, registro de rotas e rotas `/ping` e `/session/*`. Ver `../2026/12/semana-50/11122026_implementacao_whatsmeow_nucleo_go.md`

@@ -1,6 +1,6 @@
 # Contrato wwebjs ↔ whatsmeow (migração do Baileys)
 
-Status: **especificação**, com a fatia 2 (núcleo Go) implementada em 11/12/2026: ver `whatsmeow.md`. O serviço Node segue sendo o de produção até o cutover.
+Status: **implementado**. Desde o cutover de 11/12/2026 o serviço Go é o único motor do repositório: ver `whatsmeow.md` e `deploy-producao.md`. As referências a `src/*`, `tests/*` e `sessions.js` neste documento apontam para o código Node removido; ele continua na tag de rollback e no histórico do git. O teste `scripts/contract-p0.mjs` confere as rotas P0 desta tabela contra o binário.
 
 Decisão do dono: troca total do Baileys pelo [whatsmeow](https://github.com/tulir/whatsmeow) (Go), removendo o Baileys ao final. O serviço Go em `wwebjs/whatsmeow/` expõe **a mesma API HTTP** (rotas de `src/routes.js`), os **mesmos webhooks** (`POST` com `{ dataType, data, sessionId }`) e o **mesmo WebSocket** do wwebjs atual, para o `api/` (módulo WWEBJS, só fala HTTP REST) e o `web/` quase não mudarem.
 
@@ -535,6 +535,9 @@ Alinhado ao `PLANO.md` da conversa. Cada fatia só começa com o anterior verde.
 5. **Cutover**: remover Baileys (`package.json`, `src/baileys/`, `tests/baileys.test.js`), trocar o processo PM2 e documentar.
 
 ## 7. Pendências imediatas
+
+Atualização do cutover (11/12/2026): as rotas de conta e conexão em `/client` foram implementadas (as quatro P0 que faltavam), o Baileys saiu e o procedimento de produção está em `deploy-producao.md`. Os itens abaixo ficam como registro. Continuam abertos: instalar Go no Server 2, parear de verdade com um número de teste antes do corte e decidir com o dono o aviso de repareamento aos clientes.
+
 
 - **Instalar Go 1.26+ no servidor** (`go version` não existe hoje; o `go.mod` do whatsmeow exige 1.26.0). A fatia 2 usou um toolchain temporário; QA, build e produção dependem da instalação.
 - Pareamento real com um número de teste (QR lido e código de pareamento): a fatia 2 só validou até o QR sair.

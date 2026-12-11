@@ -13,8 +13,8 @@ import (
 	"floume/wwebjs-whatsmeow/internal/session"
 )
 
-// NotSupportedMessage é a mensagem estável de recurso sem suporte. O nome ainda cita o Baileys porque
-// o api/ já trata esse 501 por esse texto; trocar é decisão do cutover.
+// NotSupportedMessage é a mensagem estável de recurso sem suporte. Ainda cita o Baileys de propósito:
+// é contrato público da API desde antes do whatsmeow (decisão do cutover em docs/tecnicos/whatsmeow.md).
 const NotSupportedMessage = "not_supported_by_baileys"
 
 // SessionCheck diz qual validação de sessão a rota exige (espelho dos middlewares do Node).
