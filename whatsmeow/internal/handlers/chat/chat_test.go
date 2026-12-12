@@ -74,9 +74,11 @@ type fixture struct {
 	now     time.Time
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return newFixtureEnv(t, nil) }
+
+func newFixtureEnv(t *testing.T, env map[string]string) *fixture {
 	t.Helper()
-	store, sessions := chatstoretest.New(t, nil)
+	store, sessions := chatstoretest.New(t, chatstoretest.Env(env))
 	f := &fixture{t: t, store: store, wa: &fakeWA{}, now: baseTime}
 	store.WithClock(func() time.Time { return f.now })
 	f.sess = sessions.Add(chatstoretest.NewSession("s1"))
@@ -502,7 +504,8 @@ func TestSyncHistoryRoute(t *testing.T) {
 }
 
 func TestSyncHistoryWithoutUserInitiatedNeverAsksThePhone(t *testing.T) {
-	f := newFixture(t)
+	// Sem espera pela resposta do celular: o teste só conta pedidos.
+	f := newFixtureEnv(t, map[string]string{"BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS": "0"})
 	f.receive(maria, maria, "A1", false, 0, "oi")
 	for _, extra := range []string{``, `,"userInitiated":false`, `,"userInitiated":"true"`, `,"userInitiated":null`, `,"latest":true`} {
 		for _, path := range []string{"/chat/syncHistory", "/client/syncHistory"} {
@@ -516,7 +519,7 @@ func TestSyncHistoryWithoutUserInitiatedNeverAsksThePhone(t *testing.T) {
 		t.Fatalf("sem userInitiated:true não pode haver pedido ao celular: %d", got)
 	}
 
-	status, body := f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true,"timeoutMs":0}`)
+	status, body := f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true}`)
 	if status != http.StatusOK || body["reason"] == "history_sync_skipped_not_user" {
 		t.Fatalf("com userInitiated:true o pedido deveria seguir: %d %v", status, body)
 	}
