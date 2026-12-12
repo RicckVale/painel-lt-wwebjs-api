@@ -313,12 +313,22 @@ func (h *handlers) syncHistory(w http.ResponseWriter, r *http.Request) {
 		ChatID common.Text `json:"chatId"`
 		Count  common.Int  `json:"count"`
 		Latest any         `json:"latest"`
+		// UserInitiated marca a ação explícita do usuário (rolar a conversa para cima). Só o booleano
+		// true libera o pedido ao celular; ausente ou qualquer outro valor é tratado como automático.
+		UserInitiated any `json:"userInitiated"`
 	}
 	if !h.opts.Decode(w, r, &body) {
 		return
 	}
 	if body.ChatID == "" {
 		httpapi.SendError(w, http.StatusBadRequest, "chatId is required")
+		return
+	}
+	// Cada pedido de histórico acorda o celular (push high_force): chamada automática do CRM não envia nada.
+	if userInitiated, _ := body.UserInitiated.(bool); !userInitiated {
+		httpapi.WriteJSON(w, http.StatusOK, map[string]any{
+			"success": true, "pending": false, "reason": "history_sync_skipped_not_user", "message": "history_sync_skipped_not_user",
+		})
 		return
 	}
 	// Como no Node, só o booleano true pede a página mais recente.

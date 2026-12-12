@@ -488,16 +488,45 @@ func TestSyncHistoryRoute(t *testing.T) {
 	status, body := f.post("/chat/syncHistory", `{}`)
 	wantError(t, status, body, http.StatusBadRequest, "chatId is required")
 
-	status, body = f.post("/client/syncHistory", `{"chatId":"`+mariaID+`"}`)
+	status, body = f.post("/client/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true}`)
 	if status != http.StatusOK || body["message"] != "history_sync_waiting_initial" {
 		t.Fatalf("store vazio = %d %v", status, body)
 	}
 
 	f.receive(maria, maria, "A1", false, 0, "oi")
 	f.sess.IsConnected = false
-	status, body = f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`"}`)
+	status, body = f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true}`)
 	if status != http.StatusUnprocessableEntity || body["error"] != "history_sync_not_connected" || body["message"] != "history_sync_not_connected" {
 		t.Fatalf("sessão fora do ar = %d %v", status, body)
+	}
+}
+
+func TestSyncHistoryWithoutUserInitiatedNeverAsksThePhone(t *testing.T) {
+	f := newFixture(t)
+	f.receive(maria, maria, "A1", false, 0, "oi")
+	for _, extra := range []string{``, `,"userInitiated":false`, `,"userInitiated":"true"`, `,"userInitiated":null`, `,"latest":true`} {
+		for _, path := range []string{"/chat/syncHistory", "/client/syncHistory"} {
+			status, body := f.post(path, `{"chatId":"`+mariaID+`"`+extra+`}`)
+			if status != http.StatusOK || body["success"] != true || body["pending"] != false || body["reason"] != "history_sync_skipped_not_user" {
+				t.Fatalf("%s%s = %d %v", path, extra, status, body)
+			}
+		}
+	}
+	if got := len(f.sess.PeerRequests()); got != 0 {
+		t.Fatalf("sem userInitiated:true não pode haver pedido ao celular: %d", got)
+	}
+
+	status, body := f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true,"timeoutMs":0}`)
+	if status != http.StatusOK || body["reason"] == "history_sync_skipped_not_user" {
+		t.Fatalf("com userInitiated:true o pedido deveria seguir: %d %v", status, body)
+	}
+	if got := len(f.sess.PeerRequests()); got != 1 {
+		t.Fatalf("pedidos ao celular = %d; esperado 1", got)
+	}
+	// Segunda chamada explícita na mesma conversa: cooldown, sem novo envio.
+	status, body = f.post("/chat/syncHistory", `{"chatId":"`+mariaID+`","userInitiated":true}`)
+	if status != http.StatusOK || body["reason"] != "history_sync_cooldown" || len(f.sess.PeerRequests()) != 1 {
+		t.Fatalf("cooldown = %d %v (%d pedidos)", status, body, len(f.sess.PeerRequests()))
 	}
 }
 
