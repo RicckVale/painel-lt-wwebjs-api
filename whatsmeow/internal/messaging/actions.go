@@ -336,7 +336,7 @@ func (s *Service) DownloadMedia(ctx context.Context, sessionID, chatID, messageI
 	if !ok {
 		return nil, ErrMediaNotFound
 	}
-	data, err := sess.Client.Download(ctx, att.Message)
+	data, err := s.downloadAttachment(ctx, sess, rec.Source.ID, att)
 	if err != nil {
 		s.log.Error().Err(err).Str("sessionId", sess.ID).Str("messageId", rec.Source.ID).Msg("Failed to download media")
 		return nil, ErrDownloadFailed

@@ -276,7 +276,7 @@ func (s *Service) publishMedia(sess *Session, rec msgstore.Record, msg *serializ
 		defer func() { <-s.mediaSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.QueryTimeout)
 		defer cancel()
-		data, err := sess.Client.Download(ctx, att.Message)
+		data, err := s.downloadAttachment(ctx, sess, rec.Source.ID, att)
 		if err != nil {
 			s.log.Error().Err(err).Str("sessionId", sess.ID).Str("messageId", rec.Source.ID).Msg("Failed to download media")
 			return

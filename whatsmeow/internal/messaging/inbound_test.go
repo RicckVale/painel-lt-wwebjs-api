@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -534,5 +535,44 @@ func TestHistorySyncEventAndAccountPurge(t *testing.T) {
 	h.svc.HandleEvent(h.sess, &waEvents.Connected{})
 	if h.stored("EV1") != nil {
 		t.Error("mensagem de outra conta deveria ter sido apagada")
+	}
+}
+
+func TestMediaGoneIsNotDownloadedAgain(t *testing.T) {
+	h := newHarness(t, Config{})
+	h.client.downloadErr = whatsmeow.ErrMediaDownloadFailedWith403
+	h.receive(incoming("G1", maria, maria, image(500)))
+	if h.client.downloads != 1 {
+		t.Fatalf("primeira tentativa: downloads = %d", h.client.downloads)
+	}
+	// Download pelo HTTP da mesma mensagem e novos webhooks: o 403 já está guardado, sem ir ao servidor.
+	for i := 0; i < 3; i++ {
+		if _, err := h.svc.DownloadMedia(t.Context(), sessionID, mariaChat, "G1"); !errors.Is(err, ErrDownloadFailed) {
+			t.Fatalf("erro = %v, quero %v", err, ErrDownloadFailed)
+		}
+	}
+	if h.client.downloads != 1 {
+		t.Fatalf("cache negativo: downloads = %d, quero 1", h.client.downloads)
+	}
+	// Outra mensagem não é afetada.
+	h.client.downloadErr = nil
+	h.receive(incoming("G2", maria, maria, image(500)))
+	if h.client.downloads != 2 {
+		t.Errorf("outra mensagem deveria baixar: downloads = %d", h.client.downloads)
+	}
+	// Erro passageiro (rede) não entra no cache.
+	h.client.downloadErr = errors.New("timeout")
+	h.receive(incoming("G3", maria, maria, image(500)))
+	h.client.downloads = 0
+	_, _ = h.svc.DownloadMedia(t.Context(), sessionID, mariaChat, "G3")
+	if h.client.downloads != 1 {
+		t.Errorf("erro passageiro deve tentar de novo: downloads = %d", h.client.downloads)
+	}
+	// Passadas 6 h, tenta de novo.
+	h.svc.cfg.Now = func() time.Time { return time.Now().Add(7 * time.Hour) }
+	h.client.downloads = 0
+	_, _ = h.svc.DownloadMedia(t.Context(), sessionID, mariaChat, "G1")
+	if h.client.downloads != 1 {
+		t.Errorf("depois do TTL deveria tentar de novo: downloads = %d", h.client.downloads)
 	}
 }

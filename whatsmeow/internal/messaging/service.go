@@ -106,6 +106,8 @@ type Service struct {
 	// decisions liga a chamada do serializador (feita pelo núcleo) ao hook do mesmo evento.
 	decisions sync.Map
 	mediaSem  chan struct{}
+	// mediaGone lembra downloads que voltaram 403/404/410 (media_negcache.go).
+	mediaGone mediaNegativeCache
 
 	historyMu      sync.Mutex
 	historyBatches map[string]*historyBatch
