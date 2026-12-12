@@ -91,8 +91,9 @@ type FetchOptions struct {
 }
 
 // FetchMessages devolve as mensagens guardadas da conversa, da mais antiga para a mais nova.
-// Com limit maior que o que há guardado, pede o histórico ao celular, espera até o timeout e responde
-// com o que tiver. Falha ou demora do pedido não é erro: devolve o que já está guardado.
+// É só leitura do banco local: nunca pede histórico ao celular. Cada HISTORY_SYNC_ON_DEMAND sai com push
+// high_force e acorda o iPhone, então só a ação explícita do usuário (POST /chat/syncHistory com
+// userInitiated:true) pode disparar esse pedido.
 func (s *Service) FetchMessages(ctx context.Context, sessionID, chatID string, opts FetchOptions) ([]any, error) {
 	sc, err := s.session(sessionID)
 	if err != nil {
@@ -115,17 +116,7 @@ func (s *Service) FetchMessages(ctx context.Context, sessionID, chatID string, o
 		}
 		return s.serializeAll(ctx, sc, list), nil
 	}
-	out, err := read()
-	if err != nil {
-		return nil, err
-	}
-	if filter.MsgID == "" && limit > 0 && len(out) < limit && sc.Connected() {
-		if _, err := s.SyncHistory(ctx, sessionID, chatID, SyncOptions{Count: limit}); err != nil {
-			s.log.Warn().Err(err).Str("sessionId", sessionID).Msg("fetchMessages sem histórico extra")
-		}
-		return read()
-	}
-	return out, nil
+	return read()
 }
 
 // SearchOptions são as opções de POST /client/searchMessages.

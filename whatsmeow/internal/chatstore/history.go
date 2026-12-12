@@ -354,6 +354,39 @@ type SyncOptions struct {
 	Timeout *time.Duration
 }
 
+// reserveHistoryRequest registra um pedido de histórico ao celular na janela da sessão, ou recusa quando o
+// intervalo mínimo ou o teto por hora estouram. O chamador segura st.mu.
+func (st *sessionState) reserveHistoryRequest(now time.Time, minGap time.Duration, hourlyMax int) bool {
+	cutoff := now.Add(-time.Hour)
+	kept := st.peerRequests[:0]
+	for _, at := range st.peerRequests {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	st.peerRequests = kept
+	if n := len(kept); n > 0 {
+		if minGap > 0 && now.Sub(kept[n-1]) < minGap {
+			return false
+		}
+		if hourlyMax > 0 && n >= hourlyMax {
+			return false
+		}
+	}
+	st.peerRequests = append(st.peerRequests, now)
+	return true
+}
+
+// releaseHistoryRequest desfaz a reserva de um pedido que não chegou a sair. O chamador segura st.mu.
+func (st *sessionState) releaseHistoryRequest(at time.Time) {
+	for i := len(st.peerRequests) - 1; i >= 0; i-- {
+		if st.peerRequests[i].Equal(at) {
+			st.peerRequests = append(st.peerRequests[:i], st.peerRequests[i+1:]...)
+			return
+		}
+	}
+}
+
 // SyncHistory pede ao celular mensagens da conversa (HISTORY_SYNC_ON_DEMAND) e espera a resposta até o
 // timeout. A resposta chega como HistorySync ON_DEMAND e é gravada por onHistorySync; o fetchMessages
 // seguinte já enxerga as mensagens. O mapa devolvido é o corpo da rota syncHistory, igual ao do Node.
@@ -401,6 +434,11 @@ func (s *Service) SyncHistory(ctx context.Context, sessionID, chatID string, opt
 		st.mu.Unlock()
 		return map[string]any{"success": true, "pending": false, "reason": "history_sync_cooldown", "message": "history_sync_cooldown"}, nil
 	}
+	if !st.reserveHistoryRequest(now, s.historyMinGap, s.historyHourlyMax) {
+		st.mu.Unlock()
+		s.log.Warn().Str("sessionId", sessionID).Msg("pedido de histórico ao celular barrado pelo teto da sessão")
+		return map[string]any{"success": true, "pending": false, "reason": "history_sync_cooldown", "message": "history_sync_cooldown", "scope": "session"}, nil
+	}
 	if opts.Latest {
 		// Âncora que não existe, com o horário de agora: o celular devolve a página mais recente.
 		anchor = types.MessageInfo{
@@ -435,6 +473,7 @@ func (s *Service) SyncHistory(ctx context.Context, sessionID, chatID string, opt
 		} else {
 			delete(cooldowns, canonical)
 		}
+		st.releaseHistoryRequest(now)
 		st.mu.Unlock()
 		return nil, err
 	}

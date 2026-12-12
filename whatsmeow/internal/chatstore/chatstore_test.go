@@ -772,24 +772,60 @@ func TestSyncHistoryFailures(t *testing.T) {
 	}
 }
 
-func TestFetchMessagesAsksPhoneWhenStoreIsShort(t *testing.T) {
+func TestFetchMessagesNeverAsksThePhone(t *testing.T) {
 	f := newFixture(t, map[string]string{"BAILEYS_HISTORY_ON_DEMAND_TIMEOUT_MS": "3000"})
 	f.svc.HandleEvent(f.sess, liveMessage(maria, maria, "A1", false, baseTime, text("guardada")))
-	f.sess.OnPeer = func(*waE2E.Message) {
-		go f.svc.HandleEvent(f.sess, historySync(waHistorySync.HistorySync_ON_DEMAND, &waHistorySync.Conversation{
-			ID:       proto.String(maria.String()),
-			Messages: []*waHistorySync.HistorySyncMsg{webMessage("H1", false, baseTime.Add(-time.Hour), "antiga", waWeb.WebMessageInfo_READ)},
-		}))
+	// Mesmo com limit maior que o guardado, a leitura só devolve o que está no banco local.
+	if got := bodies(f.fetch(t, mariaID, chatstore.FetchOptions{Limit: 10})); !equalStrings(got, []string{"guardada"}) {
+		t.Fatalf("fetchMessages deveria devolver só o guardado: %v", got)
 	}
-	if got := bodies(f.fetch(t, mariaID, chatstore.FetchOptions{Limit: 10})); !equalStrings(got, []string{"antiga", "guardada"}) {
-		t.Fatalf("fetchMessages deveria incluir o que o celular mandou: %v", got)
+	if got := len(f.sess.PeerRequests()); got != 0 {
+		t.Errorf("fetchMessages não pode pedir histórico ao celular: %d pedidos", got)
 	}
-	// Com o que precisa já guardado, não pede nada.
-	f.sess.OnPeer = nil
-	before := len(f.sess.PeerRequests())
-	f.fetch(t, mariaID, chatstore.FetchOptions{Limit: 2})
-	if got := len(f.sess.PeerRequests()); got != before {
-		t.Errorf("store suficiente não deveria gerar pedido: %d → %d", before, got)
+}
+
+func TestSyncHistorySessionCapLimitsRequestsToThePhone(t *testing.T) {
+	f := newFixture(t, nil)
+	noWait := time.Duration(0)
+	chatN := func(i int) string { return fmt.Sprintf("5511%08d@s.whatsapp.net", i) }
+	seed := func(i int) {
+		jid := types.NewJID(fmt.Sprintf("5511%08d", i), types.DefaultUserServer)
+		f.svc.HandleEvent(f.sess, liveMessage(jid, jid, fmt.Sprintf("M%d", i), false, baseTime, text("oi")))
+	}
+	for i := 0; i < 25; i++ {
+		seed(i)
+	}
+	// Rajada: o primeiro sai, o segundo (outra conversa, mesmo instante) é barrado pelo intervalo mínimo.
+	first, err := f.svc.SyncHistory(ctx, "s1", chatN(0), chatstore.SyncOptions{Timeout: &noWait})
+	if err != nil || first["pending"] != true {
+		t.Fatalf("primeiro pedido deveria sair: %v, %v", first, err)
+	}
+	burst, err := f.svc.SyncHistory(ctx, "s1", chatN(1), chatstore.SyncOptions{Timeout: &noWait})
+	if err != nil || burst["reason"] != "history_sync_cooldown" || burst["scope"] != "session" {
+		t.Fatalf("rajada deveria ser barrada: %v, %v", burst, err)
+	}
+	if got := len(f.sess.PeerRequests()); got != 1 {
+		t.Fatalf("a rajada barrada não pode chegar ao celular: %d pedidos", got)
+	}
+	// Um a cada 15 s: passa até o teto de 20 por hora, depois barra.
+	sent := 1
+	for i := 1; i < 25; i++ {
+		f.now = f.now.Add(15 * time.Second)
+		res, err := f.svc.SyncHistory(ctx, "s1", chatN(i), chatstore.SyncOptions{Timeout: &noWait})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res["pending"] == true {
+			sent++
+		}
+	}
+	if sent != 20 || len(f.sess.PeerRequests()) != 20 {
+		t.Fatalf("teto por hora = %d enviados (%d no celular); esperado 20", sent, len(f.sess.PeerRequests()))
+	}
+	// A janela é deslizante: uma hora depois do primeiro pedido, volta a liberar.
+	f.now = baseTime.Add(time.Hour + time.Minute)
+	if res, _ := f.svc.SyncHistory(ctx, "s1", chatN(24), chatstore.SyncOptions{Timeout: &noWait}); res["pending"] != true {
+		t.Errorf("passada a hora o pedido deveria sair: %v", res)
 	}
 }
 

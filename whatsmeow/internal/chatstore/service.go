@@ -83,6 +83,10 @@ type Service struct {
 
 	// Espera pela resposta do celular ao pedido de histórico e cooldown entre pedidos (30 min, como no Node).
 	historyCooldown time.Duration
+	// Teto global por sessão de pedidos HISTORY_SYNC_ON_DEMAND ao celular: cada um sai com push high_force e
+	// acorda o aparelho. historyMinGap é o intervalo mínimo entre dois pedidos; historyHourlyMax, o máximo por hora.
+	historyMinGap    time.Duration
+	historyHourlyMax int
 
 	mu         sync.Mutex
 	serializer events.MessageSerializer
@@ -104,6 +108,8 @@ type sessionState struct {
 	waiters        []*onDemandWaiter
 	cooldownOlder  map[string]time.Time
 	cooldownLatest map[string]time.Time
+	// peerRequests guarda o horário dos pedidos de histórico enviados na última hora (janela deslizante).
+	peerRequests []time.Time
 
 	groups   map[string]groupCacheEntry
 	numberID map[string]numberIDEntry
@@ -126,14 +132,16 @@ func New(ctx context.Context, db *sql.DB, cfg *config.Config, log zerolog.Logger
 		return nil, fmt.Errorf("criar tabelas de conversas e mensagens: %w", err)
 	}
 	return &Service{
-		db:              db,
-		cfg:             cfg,
-		log:             log,
-		sessions:        sessions,
-		now:             time.Now,
-		historyCooldown: 30 * time.Minute,
-		serializer:      events.BasicSerializer{},
-		states:          make(map[string]*sessionState),
+		db:               db,
+		cfg:              cfg,
+		log:              log,
+		sessions:         sessions,
+		now:              time.Now,
+		historyCooldown:  30 * time.Minute,
+		historyMinGap:    10 * time.Second,
+		historyHourlyMax: 20,
+		serializer:       events.BasicSerializer{},
+		states:           make(map[string]*sessionState),
 	}, nil
 }
 
