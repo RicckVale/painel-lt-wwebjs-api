@@ -64,3 +64,38 @@ Este projeto não é afiliado ao WhatsApp. Clientes não oficiais podem ter o n�
 ## Licença
 
 MIT, herdada do [wwebjs-api](https://github.com/avoylenko/wwebjs-api) (ver `LICENSE.md`). O whatsmeow é MPL-2.0: alteração em arquivo dele precisa ser publicada; usar como dependência, não.
+
+<!-- arquivista:inicio -->
+<!-- Bloco mantido pelo Arquivista da Orquestra: edite fora dos marcadores; o que estiver aqui dentro é reescrito. -->
+
+## Como rodar
+
+- Requer Go 1.26+ (`CGO_ENABLED=0`).
+- `cp .env.example .env` (ajuste `API_KEY` e `BASE_WEBHOOK_URL`).
+- `scripts/build.sh` gera `whatsmeow/bin/wwebjs-whatsmeow`.
+- `./whatsmeow/bin/wwebjs-whatsmeow` lê `./.env` e grava `./sessions/whatsmeow.db`.
+
+## Como testar e fazer build
+
+- Build + testes Go: `scripts/build.sh --test` (`gofmt`, `go vet`, `go test` e build).
+- Contrato P0 (61 rotas): `node scripts/contract-p0.mjs` (ou `--live` para testar sessão real sem parear).
+
+## Deploy e infra
+
+- Produção no Server 2 (`/root/painel-lt-wwebjs-api`), PM2 `crm-wwebjs-api` na porta `7118` (`https://crmwwebjs.opsyn.com.br`), sem Docker.
+- Estado em `sessions/whatsmeow.db` (SQLite: sqlstore, `session_map`, `wm_messages`, `floume_chats`, `floume_messages`). Não apagar `sessions/`.
+- Variáveis principais (somente nomes): `PORT`, `API_KEY`, `BASE_WEBHOOK_URL`, `SESSIONS_PATH`, `AUTO_START_SESSIONS`, `ENABLE_WEBSOCKET`, `ENABLE_LOCAL_CALLBACK_EXAMPLE`.
+
+## Estrutura
+
+- `whatsmeow/cmd/server`: entrypoint HTTP, restauração de sessões e shutdown.
+- `whatsmeow/internal/session`: ciclo de vida das sessões, QR, reconexão e reparo de app state (`appstate.go`).
+- `whatsmeow/internal/msgstore`, `internal/messaging`, `internal/serialize`, `internal/media`: mensagens, mídia e cache negativo.
+- `whatsmeow/internal/chatstore`: conversas, histórico sob demanda (`userInitiated: true`) e teto por sessão.
+- `whatsmeow/internal/handlers/*`: rotas `/session`, `/client`, `/chat`, `/message`, `/contact`, `/groupChat`, `/channel`.
+
+## O que não funciona hoje
+
+- Rotas em 501 (`not_supported_by_baileys`): etiquetas, `setAutoDownload*`, `openChatWindow*`, `resetState`, `runMethod`, `setBackgroundSync`, `getInfo`, `getOrder`, `getPayment`, `getReactions`, `getPollVotes`, `getMentions` e `/channel/sendMessage` fora de texto.
+
+<!-- arquivista:fim -->
