@@ -69,18 +69,18 @@ MIT, herdada do [wwebjs-api](https://github.com/avoylenko/wwebjs-api) (ver `LICE
 <!-- Bloco mantido pelo Arquivista da Orquestra: edite fora dos marcadores; o que estiver aqui dentro é reescrito. -->
 
 ## Como rodar
-API WhatsApp Web.js. Local: `npm install` e iniciar com PM2 via `ecosystem.config.cjs`, ou `docker-compose up` (Dockerfile na raiz).
+API REST do WhatsApp em Go usando [whatsmeow](https://github.com/tulir/whatsmeow) (sem Chrome e sem Node; o Baileys foi removido em 11/12/2026). Requer Go 1.26+. Copie `.env.example` para `.env`, compile com `scripts/build.sh` e execute `./whatsmeow/bin/wwebjs-whatsmeow` (grava `./sessions/whatsmeow.db`).
 
 ## Como testar e fazer build
-Veja `CONTRIBUTING.md`. A imagem é construída com `docker compose build`.
+Build e testes Go: `scripts/build.sh --test` (`gofmt`, `go vet`, `go test` e build). Contrato HTTP: `node scripts/contract-p0.mjs` (61 rotas P0; use `--live` para testar sessão real ou `--url`/`--key` contra serviço no ar). `whatsmeow/internal/server/contract_test.go` confere as 149 rotas do contrato.
 
 ## Deploy e infra
-Container Docker (docker-compose.yml); a configuração de proxy reverso está em `REVERSE_PROXY_SETUP.md` e a documentação da API em `swagger.json`. Variáveis de ambiente só pelo nome, no `.env`.
+Produção no Server 2, sem Docker: PM2 `crm-wwebjs-api` (`ecosystem.config.cjs`) em `/root/painel-lt-wwebjs-api`, porta 7118 (`https://crmwwebjs.opsyn.com.br`). Deploy: `git pull && scripts/build.sh && pm2 restart crm-wwebjs-api`. A pasta `sessions/` é estado de produção e não deve ser apagada. Variáveis no `.env` a partir de `.env.example` (ex.: `API_KEY`, `BASE_WEBHOOK_URL`, `ENABLE_WEBSOCKET`, `BASE_PATH`; nomes `BAILEYS_*` são legado). `Dockerfile` e `docker-compose.yml` geram imagem distroless, mas não são usados em produção.
 
 ## Estrutura
-`scripts/`, `whatsmeow/` (componente em Go), `docs/` e o código da biblioteca na raiz.
+`whatsmeow/` (serviço Go com `cmd/server` e `internal/*`, `go.mod`), `scripts/build.sh`, `scripts/contract-p0.mjs`, `ecosystem.config.cjs`, `docs/` (`docs/tecnicos/whatsmeow.md`, `docs/tecnicos/whatsmeow-contrato.md`, `docs/tecnicos/deploy-producao.md`), `swagger.json` (referência legada).
 
 ## O que não funciona hoje
-Nada confirmado nesta passada.
+Nada confirmado nesta passada (`swagger.json` é apenas referência legada e não é servido pelo serviço Go).
 
 <!-- arquivista:fim -->
