@@ -64,3 +64,23 @@ Este projeto não é afiliado ao WhatsApp. Clientes não oficiais podem ter o n�
 ## Licença
 
 MIT, herdada do [wwebjs-api](https://github.com/avoylenko/wwebjs-api) (ver `LICENSE.md`). O whatsmeow é MPL-2.0: alteração em arquivo dele precisa ser publicada; usar como dependência, não.
+
+<!-- arquivista:inicio -->
+<!-- Bloco mantido pelo Arquivista da Orquestra: edite fora dos marcadores; o que estiver aqui dentro é reescrito. -->
+
+## Como rodar
+API WhatsApp Web.js. Local: `npm install` e iniciar com PM2 via `ecosystem.config.cjs`, ou `docker-compose up` (Dockerfile na raiz).
+
+## Como testar e fazer build
+Veja `CONTRIBUTING.md`. A imagem é construída com `docker compose build`.
+
+## Deploy e infra
+Container Docker (docker-compose.yml); a configuração de proxy reverso está em `REVERSE_PROXY_SETUP.md` e a documentação da API em `swagger.json`. Variáveis de ambiente só pelo nome, no `.env`.
+
+## Estrutura
+`scripts/`, `whatsmeow/` (componente em Go), `docs/` e o código da biblioteca na raiz.
+
+## O que não funciona hoje
+Nada confirmado nesta passada.
+
+<!-- arquivista:fim -->
