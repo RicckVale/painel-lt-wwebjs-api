@@ -119,4 +119,5 @@ curl -s http://127.0.0.1:7118/ping
 
 ## Histórico de Modificações Recentes
 
+- Junção de `ambiente/nickolas` na `main` (só o bloco do Arquivista no README): `../2026/12/semana-51/17122026_melhoria_juncao_ambiente_nickolas.md`.
 - 11/12/2026 — criado com o cutover para o whatsmeow: Go no Server 2, PM2 apontando para o binário, repareamento por QR e rollback por tag. Ver `../2026/12/semana-50/11122026_implementacao_cutover_whatsmeow.md`
