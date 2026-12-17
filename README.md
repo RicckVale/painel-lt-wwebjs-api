@@ -64,3 +64,27 @@ Este projeto não é afiliado ao WhatsApp. Clientes não oficiais podem ter o n�
 ## Licença
 
 MIT, herdada do [wwebjs-api](https://github.com/avoylenko/wwebjs-api) (ver `LICENSE.md`). O whatsmeow é MPL-2.0: alteração em arquivo dele precisa ser publicada; usar como dependência, não.
+
+<!-- arquivista:inicio -->
+<!-- Bloco mantido pelo Arquivista da Orquestra: edite fora dos marcadores; o que estiver aqui dentro é reescrito. -->
+
+## Como rodar
+- Requer Go 1.26+. Copie `.env.example` para `.env` (`API_KEY`, `BASE_WEBHOOK_URL`), rode `scripts/build.sh` e execute `./whatsmeow/bin/wwebjs-whatsmeow`.
+
+## Como testar e fazer build
+- `scripts/build.sh --test` (`gofmt`, `go vet`, `go test` e build)
+- `node scripts/contract-p0.mjs` (teste de contrato das 61 rotas P0)
+
+## Deploy e infra
+- Produção: Server 2, pasta `/root/painel-lt-wwebjs-api`, processo PM2 `crm-wwebjs-api` na porta 7118 (`https://crmwwebjs.opsyn.com.br`).
+- Atualiza com `git pull && scripts/build.sh && pm2 restart crm-wwebjs-api`. A pasta `sessions/` guarda o estado de produção.
+
+## Estrutura
+- `whatsmeow/` — serviço Go (`cmd/server` e `internal/*`), único motor ativo desde 11/12/2026.
+- `scripts/` — build e testes de contrato.
+- `docs/tecnicos/` — contrato e guia de deploy.
+
+## O que não funciona hoje
+- Nenhuma pendência registrada nos arquivos conferidos nesta passada.
+
+<!-- arquivista:fim -->
