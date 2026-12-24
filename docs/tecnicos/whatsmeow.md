@@ -171,7 +171,7 @@ Diferença interna: a entrega passa por uma fila de 2000 eventos com 16 envios s
 
 ## Variáveis de ambiente
 
-Mesmos nomes do `.env` atual (tabela na seção 5.3 do contrato). Já aplicadas: `PORT`, `ENV_PATH`, `SESSIONS_PATH`, `API_KEY`, `BASE_WEBHOOK_URL`, `<SESSIONID>_WEBHOOK_URL`, `ENABLE_WEBHOOK`, `DISABLED_CALLBACKS`, `ENABLE_WEBSOCKET`, `BASE_PATH`, `TRUST_PROXY`, `ALLOWED_ORIGINS`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `LOG_LEVEL`, `MAX_ATTACHMENT_SIZE` (teto do corpo), `SET_MESSAGES_AS_SEEN`, `AUTO_START_SESSIONS`, `ENABLE_LOCAL_CALLBACK_EXAMPLE`, `BAILEYS_PROBE_INTERVAL_MS`, `BAILEYS_PROBE_MAX_FAILURES`, `BAILEYS_INBOUND_SILENCE_MS`, `BAILEYS_DEFAULT_QUERY_TIMEOUT_MS`, `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`.
+Mesmos nomes do `.env` atual (tabela na seção 5.3 do contrato). Já aplicadas: `PORT`, `ENV_PATH`, `SESSIONS_PATH`, `API_KEY`, `BASE_WEBHOOK_URL`, `<SESSIONID>_WEBHOOK_URL`, `ENABLE_WEBHOOK`, `DISABLED_CALLBACKS`, `ENABLE_WEBSOCKET`, `BASE_PATH`, `TRUST_PROXY`, `ALLOWED_ORIGINS`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `LOG_LEVEL`, `MAX_ATTACHMENT_SIZE` (teto do corpo), `SET_MESSAGES_AS_SEEN`, `MARK_ONLINE_ON_CONNECT` (padrão `false`, evita suprimir push no celular ao conectar), `AUTO_START_SESSIONS`, `ENABLE_LOCAL_CALLBACK_EXAMPLE`, `BAILEYS_PROBE_INTERVAL_MS`, `BAILEYS_PROBE_MAX_FAILURES`, `BAILEYS_INBOUND_SILENCE_MS`, `BAILEYS_DEFAULT_QUERY_TIMEOUT_MS`, `BAILEYS_HISTORY_WEBHOOK_MAX_AGE_SECONDS`.
 
 Aplicadas pela fatia de mensagens: `BAILEYS_HISTORY_READY_DEBOUNCE_MS`, `BAILEYS_STORE_MAX_MESSAGES_PER_CHAT`; `MAX_ATTACHMENT_SIZE` também limita mídia por URL e o webhook `media`.
 
@@ -179,6 +179,7 @@ Lidas mas ainda sem efeito (entram com as próximas fatias): `BAILEYS_HISTORY_ON
 
 ## Histórico de Modificações Recentes
 
+- 24/12/2026 — fix: presença `available` ao conectar condicionada a `MARK_ONLINE_ON_CONNECT` (padrão `false`) para não suprimir notificações push no iPhone; pendente validar recebimento ao vivo em produção. Ver `../2026/12/semana-52/24122026_fix_push_iphone_presenca_whatsmeow.md`
 - 11/12/2026 — fix: app state com `mismatching LTHash` no snapshot logo após o pareamento; a sessão pede a coleção ao celular (recuperação do WhatsApp Web) e faz full sync em erro de patch incremental. Ver `../2026/12/semana-50/11122026_fix_lthash_appstate.md`
 - 11/12/2026 — cutover: rotas de conta em `/client` (as quatro P0 que faltavam: `getClassInfo`, `getState`, `getWWebVersion`, `setStatus`), teste de contrato P0 (`scripts/contract-p0.mjs`), remoção do Baileys e do servidor Node, Dockerfile/compose/PM2/CI para o binário e procedimento de produção em `deploy-producao.md`. Ver `../2026/12/semana-50/11122026_implementacao_cutover_whatsmeow.md`
 
