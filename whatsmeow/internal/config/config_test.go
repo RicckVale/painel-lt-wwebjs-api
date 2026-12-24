@@ -31,6 +31,7 @@ func TestFromEnvDefaults(t *testing.T) {
 		{"LogLevel", c.LogLevel, "info"},
 		{"MaxAttachmentSize", c.MaxAttachmentSize, int64(10000000)},
 		{"SetMessagesAsSeen", c.SetMessagesAsSeen, false},
+		{"MarkOnlineOnConnect", c.MarkOnlineOnConnect, false},
 		{"AutoStartSessions", c.AutoStartSessions, true},
 		{"EnableSwaggerEndpoint", c.EnableSwaggerEndpoint, false},
 		{"EnableLocalCallbackExample", c.EnableLocalCallbackExample, false},
@@ -75,6 +76,7 @@ func TestFromEnvReadsSameNamesAsNode(t *testing.T) {
 		"LOG_LEVEL":                     "debug",
 		"MAX_ATTACHMENT_SIZE":           "5000000",
 		"SET_MESSAGES_AS_SEEN":          "true",
+		"MARK_ONLINE_ON_CONNECT":        "true",
 		"AUTO_START_SESSIONS":           "false",
 		"ENABLE_SWAGGER_ENDPOINT":       "true",
 		"ENABLE_LOCAL_CALLBACK_EXAMPLE": "true",
@@ -103,7 +105,7 @@ func TestFromEnvReadsSameNamesAsNode(t *testing.T) {
 	if c.AutoStartSessions {
 		t.Error("AUTO_START_SESSIONS=false deveria desligar")
 	}
-	if !c.SetMessagesAsSeen || !c.EnableSwaggerEndpoint || !c.EnableLocalCallbackExample || !c.SyncFullHistory {
+	if !c.SetMessagesAsSeen || !c.MarkOnlineOnConnect || !c.EnableSwaggerEndpoint || !c.EnableLocalCallbackExample || !c.SyncFullHistory {
 		t.Errorf("flags opcionais não lidas: %+v", c)
 	}
 	if c.HistoryWebhookMaxAgeSeconds != -1 {

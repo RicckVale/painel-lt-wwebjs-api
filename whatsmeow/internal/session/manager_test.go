@@ -576,3 +576,41 @@ func TestDisabledCallbackIsNotPublished(t *testing.T) {
 		t.Error("authenticated deveria ser publicado")
 	}
 }
+
+func TestConnectedPresenceFollowsMarkOnlineOnConnect(t *testing.T) {
+	t.Run("default false does not send presence", func(t *testing.T) {
+		h := newHarness(t, nil)
+		s := h.start(t, "s1")
+		called := make(chan types.Presence, 1)
+		s.sendPresence = func(_ context.Context, p types.Presence) error {
+			called <- p
+			return nil
+		}
+		s.handleEvent(&waEvents.Connected{})
+		h.rec.waitFor(t, events.Ready)
+		select {
+		case p := <-called:
+			t.Fatalf("não deveria enviar presença com MARK_ONLINE_ON_CONNECT=false, enviou %q", p)
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+
+	t.Run("true sends PresenceAvailable", func(t *testing.T) {
+		h := newHarness(t, map[string]string{"MARK_ONLINE_ON_CONNECT": "true"})
+		s := h.start(t, "s1")
+		called := make(chan types.Presence, 1)
+		s.sendPresence = func(_ context.Context, p types.Presence) error {
+			called <- p
+			return nil
+		}
+		s.handleEvent(&waEvents.Connected{})
+		select {
+		case p := <-called:
+			if p != types.PresenceAvailable {
+				t.Fatalf("presença = %q, esperado %q", p, types.PresenceAvailable)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("esperava envio de PresenceAvailable com MARK_ONLINE_ON_CONNECT=true")
+		}
+	})
+}

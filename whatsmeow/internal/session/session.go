@@ -37,9 +37,10 @@ const (
 type Session struct {
 	ID string
 
-	mgr    *Manager
-	client *whatsmeow.Client
-	log    zerolog.Logger
+	mgr          *Manager
+	client       *whatsmeow.Client
+	sendPresence func(context.Context, types.Presence) error
+	log          zerolog.Logger
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -94,6 +95,7 @@ func newSession(m *Manager, id string, device *wastore.Device, paired bool) *Ses
 	client.AutoReconnectHook = s.onAutoReconnectError
 	client.AddEventHandler(s.handleEvent)
 	s.client = client
+	s.sendPresence = client.SendPresence
 	return s
 }
 
@@ -423,14 +425,16 @@ func (s *Session) onConnected() {
 	}
 
 	s.setState(StateConnected)
-	// markOnlineOnConnect: sem presença o servidor não entrega digitando/visto e o nome sai como "-".
-	go func() {
-		ctx, cancel := context.WithTimeout(s.ctx, s.mgr.cfg.DefaultQueryTimeout)
-		defer cancel()
-		if err := s.client.SendPresence(ctx, types.PresenceAvailable); err != nil {
-			s.log.Debug().Err(err).Msg("Presença inicial não enviada")
-		}
-	}()
+	if s.mgr.cfg.MarkOnlineOnConnect {
+		// Por padrão fica false: enviar PresenceAvailable mantém o aparelho "active" e suprime push no iPhone.
+		go func() {
+			ctx, cancel := context.WithTimeout(s.ctx, s.mgr.cfg.DefaultQueryTimeout)
+			defer cancel()
+			if err := s.sendPresence(ctx, types.PresenceAvailable); err != nil {
+				s.log.Debug().Err(err).Msg("Presença inicial não enviada")
+			}
+		}()
+	}
 	go s.checkAppStateAfterConnect()
 	// Igual ao wwebjs atual: authenticated e ready saem juntos a cada conexão aberta.
 	s.Publish(events.Authenticated, nil)

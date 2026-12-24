@@ -33,6 +33,7 @@ type Config struct {
 	LogLevel                   string
 	MaxAttachmentSize          int64
 	SetMessagesAsSeen          bool
+	MarkOnlineOnConnect        bool
 	AutoStartSessions          bool
 	EnableSwaggerEndpoint      bool
 	EnableLocalCallbackExample bool
@@ -84,6 +85,7 @@ func FromEnv(getenv func(string) string) *Config {
 	c.LogLevel = orDefault(getenv("LOG_LEVEL"), "info")
 	c.MaxAttachmentSize = int64(intOr(getenv("MAX_ATTACHMENT_SIZE"), 10000000))
 	c.SetMessagesAsSeen = strings.EqualFold(getenv("SET_MESSAGES_AS_SEEN"), "true")
+	c.MarkOnlineOnConnect = boolDefault(getenv("MARK_ONLINE_ON_CONNECT"), false)
 	c.AutoStartSessions = boolDefault(getenv("AUTO_START_SESSIONS"), true)
 	c.EnableSwaggerEndpoint = strings.EqualFold(getenv("ENABLE_SWAGGER_ENDPOINT"), "true")
 	c.EnableLocalCallbackExample = strings.EqualFold(getenv("ENABLE_LOCAL_CALLBACK_EXAMPLE"), "true")
