@@ -69,32 +69,30 @@ MIT, herdada do [wwebjs-api](https://github.com/avoylenko/wwebjs-api) (ver `LICE
 <!-- Bloco mantido pelo Arquivista da Orquestra: edite fora dos marcadores; o que estiver aqui dentro é reescrito. -->
 
 ## Como rodar
-API REST do WhatsApp em Go usando [whatsmeow](https://github.com/tulir/whatsmeow) (sem Chrome e sem Node; o Baileys foi removido em 11/12/2026). Requer Go 1.26+. Copie `.env.example` para `.env`, compile com `scripts/build.sh` e execute `./whatsmeow/bin/wwebjs-whatsmeow` (grava `./sessions/whatsmeow.db`).
-
-- Requer Go 1.26+. Copie `.env.example` para `.env` (`API_KEY`, `BASE_WEBHOOK_URL`), rode `scripts/build.sh` e execute `./whatsmeow/bin/wwebjs-whatsmeow`.
+- API REST do WhatsApp em Go com [whatsmeow](https://github.com/tulir/whatsmeow), sem Chrome e sem Node (o Baileys saiu em 11/12/2026). Requer Go 1.26+.
+- Copie `.env.example` para `.env`, compile com `scripts/build.sh` e execute `./whatsmeow/bin/wwebjs-whatsmeow`. O binário lê `./.env` e grava em `./sessions/whatsmeow.db`.
 
 ## Como testar e fazer build
-Build e testes Go: `scripts/build.sh --test` (`gofmt`, `go vet`, `go test` e build). Contrato HTTP: `node scripts/contract-p0.mjs` (61 rotas P0; use `--live` para testar sessão real ou `--url`/`--key` contra serviço no ar). `whatsmeow/internal/server/contract_test.go` confere as 149 rotas do contrato.
-
-- `scripts/build.sh --test` (`gofmt`, `go vet`, `go test` e build)
-- `node scripts/contract-p0.mjs` (teste de contrato das 61 rotas P0)
+- `scripts/build.sh` compila; com `--test` também roda `go vet ./...` e `go test -count=1 ./...`.
+- Só os testes: `cd whatsmeow && go test -p 2 ./... && go vet ./...`.
+- Contrato HTTP: `node scripts/contract-p0.mjs` (rotas P0). `--live` abre uma sessão de verdade, e `--url` com `--key` testam um serviço já no ar.
+- `whatsmeow/internal/server/contract_test.go` confere as 149 rotas do contrato.
 
 ## Deploy e infra
-Produção no Server 2, sem Docker: PM2 `crm-wwebjs-api` (`ecosystem.config.cjs`) em `/root/painel-lt-wwebjs-api`, porta 7118 (`https://crmwwebjs.opsyn.com.br`). Deploy: `git pull && scripts/build.sh && pm2 restart crm-wwebjs-api`. A pasta `sessions/` é estado de produção e não deve ser apagada. Variáveis no `.env` a partir de `.env.example` (ex.: `API_KEY`, `BASE_WEBHOOK_URL`, `ENABLE_WEBSOCKET`, `BASE_PATH`; nomes `BAILEYS_*` são legado). `Dockerfile` e `docker-compose.yml` geram imagem distroless, mas não são usados em produção.
-
-- Produção: Server 2, pasta `/root/painel-lt-wwebjs-api`, processo PM2 `crm-wwebjs-api` na porta 7118 (`https://crmwwebjs.opsyn.com.br`).
-- Atualiza com `git pull && scripts/build.sh && pm2 restart crm-wwebjs-api`. A pasta `sessions/` guarda o estado de produção.
+- Produção no Server 2, sem Docker: processo PM2 `crm-wwebjs-api` (`ecosystem.config.cjs`) em `/root/painel-lt-wwebjs-api`, porta 7118, público em https://crmwwebjs.opsyn.com.br (Caddy). Guia: `docs/tecnicos/deploy-producao.md`.
+- Atualiza com `git pull && scripts/build.sh && pm2 restart crm-wwebjs-api`. A pasta `sessions/` é estado de produção: não apague.
+- `Dockerfile` e `docker-compose.yml` geram imagem distroless, mas não são usados em produção.
+- Variáveis (só os nomes, de `.env.example`): `PORT`, `API_KEY` (chave das chamadas), `BASE_WEBHOOK_URL` (destino dos eventos), `ENABLE_WEBHOOK`, `ENABLE_WEBSOCKET`, `DISABLED_CALLBACKS`, `SET_MESSAGES_AS_SEEN`, `MARK_ONLINE_ON_CONNECT`, `AUTO_START_SESSIONS`, `SESSIONS_PATH`, `BASE_PATH`, `TRUST_PROXY`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `MAX_ATTACHMENT_SIZE` e `LOG_LEVEL`. Os nomes `BAILEYS_*` são legado.
+- `MARK_ONLINE_ON_CONNECT` (padrão `false`): só com `TRUE` a sessão envia presença `available` ao conectar (`whatsmeow/internal/session/session.go`). Desligada, o WhatsApp não corta as notificações push no iPhone do dono.
 
 ## Estrutura
-`whatsmeow/` (serviço Go com `cmd/server` e `internal/*`, `go.mod`), `scripts/build.sh`, `scripts/contract-p0.mjs`, `ecosystem.config.cjs`, `docs/` (`docs/tecnicos/whatsmeow.md`, `docs/tecnicos/whatsmeow-contrato.md`, `docs/tecnicos/deploy-producao.md`), `swagger.json` (referência legada).
-
-- `whatsmeow/` — serviço Go (`cmd/server` e `internal/*`), único motor ativo desde 11/12/2026.
-- `scripts/` — build e testes de contrato.
-- `docs/tecnicos/` — contrato e guia de deploy.
+- `whatsmeow/`: serviço Go (`cmd/server` e `internal/*`, com `config`, `session`, `server` e `handlers`), único motor desde 11/12/2026.
+- `scripts/`: `build.sh` (build e testes) e `contract-p0.mjs` (contrato HTTP).
+- `ecosystem.config.cjs`: processo PM2 de produção.
+- `docs/tecnicos/`: `whatsmeow.md` (módulos e histórico), `whatsmeow-contrato.md`, `deploy-producao.md`, `seguranca.md` e `sessions.md`. Logs semanais em `docs/AAAA/MM/semana-NN/`.
+- `swagger.json`: referência legada.
 
 ## O que não funciona hoje
-Nada confirmado nesta passada (`swagger.json` é apenas referência legada e não é servido pelo serviço Go).
-
-- Nenhuma pendência registrada nos arquivos conferidos nesta passada.
+- Presença ao conectar: desde 24/12/2026 a sessão não envia mais `available` por padrão. Falta validar em produção, com iPhone pareado, se as mensagens novas continuam chegando ao CRM e se o push segue no iPhone. No Baileys, conectar sem presença fez o WhatsApp parar de empurrar mensagens ao vivo. Se acontecer, defina `MARK_ONLINE_ON_CONNECT=TRUE` no `.env` e reinicie o processo (evidência: `docs/2026/12/semana-52/24122026_fix_push_iphone_presenca_whatsmeow.md` e `docs/tecnicos/whatsmeow.md:182`).
 
 <!-- arquivista:fim -->
